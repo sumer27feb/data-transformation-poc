@@ -1,0 +1,46 @@
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+
+# Node.js
+node_modules/
+dist/
+build/
+.next/
+coverage/
+
+# Spark
+spark-warehouse/
+metastore_db/
+derby.log
+.sparkStaging/
+spark-events/
+
+# Generated files
+logs/
+*.log
+temp/
+output/
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
