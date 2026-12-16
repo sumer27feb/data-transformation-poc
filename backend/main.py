@@ -54,4 +54,5 @@ def preview_source(
 
         raise HTTPException(502, "S3 request failed")
 
+#.venv\Scripts\activate.bat
 #python -m uvicorn main:app --reload
