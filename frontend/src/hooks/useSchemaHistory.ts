@@ -5,6 +5,7 @@ interface History { past: EditResult[]; present: EditResult | null; future: Edit
 const empty: History = {past:[],present:null,future:[],original:null}
 export function useSchemaHistory() {
   const [history, setHistory] = useState<History>(empty)
+  function clear() { setHistory(empty) }
   function initialize(schema: JSONSchema) { setHistory({past:[],present:{schema,selected:'#'},future:[],original:schema}) }
   function select(selected:string) { setHistory(h => h.present ? {...h,present:{...h.present,selected}} : h) }
   function commit(edit:EditResult) {
@@ -18,5 +19,5 @@ export function useSchemaHistory() {
   function redo() { setHistory(h => h.present && h.future.length ? {...h,past:[...h.past,h.present],present:h.future[0],future:h.future.slice(1)} : h) }
   function reset() { if(history.original !== null) commit({schema:history.original,selected:'#'}) }
   const dirty = history.present !== null && JSON.stringify(history.present.schema) !== JSON.stringify(history.original)
-  return {schema:history.present?.schema ?? null,selected:history.present?.selected ?? '#',dirty,canUndo:history.past.length>0,canRedo:history.future.length>0,undoSelection:history.past[history.past.length-1]?.selected,redoSelection:history.future[0]?.selected,initialize,select,commit,undo,redo,reset}
+  return {schema:history.present?.schema ?? null,selected:history.present?.selected ?? '#',dirty,canUndo:history.past.length>0,canRedo:history.future.length>0,undoSelection:history.past[history.past.length-1]?.selected,redoSelection:history.future[0]?.selected,initialize,clear,select,commit,undo,redo,reset}
 }

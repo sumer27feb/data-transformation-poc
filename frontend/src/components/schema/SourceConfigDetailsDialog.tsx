@@ -36,7 +36,7 @@ export default function SourceConfigDetailsDialog({ details, saveOnApply=false, 
         <label className="editor-label">Configuration name <span className="required-mark">*</span><input autoFocus required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="e.g. Enterprise Patient Schema" /></label>
         <div className="config-name-hint"><span>Required · 100 characters maximum</span><span>{name.length}/100</span></div>
         <label className="editor-label">Description <span className="muted">(optional)</span><textarea rows={4} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder="Describe the purpose of this configuration…" /></label>
-        <div className="config-draft-notice"><strong>{saveOnApply?'Save to S3':'Configuration details'}</strong><p>{saveOnApply?'The backend assigns a unique ID and version after saving.':'Apply these details to the draft. Nothing is persisted until you click Save SourceConfig.'}</p></div>
+        <div className="config-draft-notice"><strong>{saveOnApply?'Save to S3':'Configuration details'}</strong><p>{saveOnApply?'The backend assigns a unique ID and version after saving.':'Apply these details to the draft. Nothing is persisted until you save the configuration or a new version.'}</p></div>
       </div>
       <div className="dialog-footer"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button type="submit" className="button primary" disabled={!name.trim() || description.trim().length>2000}>{saveOnApply?'Save configuration':'Apply details'}</button></div>
     </form>

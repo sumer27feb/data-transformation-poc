@@ -23,6 +23,7 @@ class S3Service:
         self.bucket = S3_BUCKET_NAME
 
     def list_source_files(self):
+
         paginator = self.client.get_paginator(
             "list_objects_v2"
         )
@@ -33,7 +34,9 @@ class S3Service:
             Bucket=self.bucket,
             Prefix=S3_RAW_PREFIX
         ):
+
             for obj in page.get("Contents", []):
+
                 key = obj["Key"]
 
                 if key.endswith("/"):
@@ -50,7 +53,12 @@ class S3Service:
 
         return files
 
-    def preview_source(self, key: str, limit: int = 5):
+    def preview_source(
+        self,
+        key: str,
+        limit: int = 5
+    ):
+
         if not key.startswith(S3_RAW_PREFIX):
             raise ValueError("Invalid source path")
 
@@ -62,14 +70,18 @@ class S3Service:
         records = []
 
         with closing(response["Body"]) as body:
+
             for line in body.iter_lines():
+
                 if not line.strip():
                     continue
 
                 record = json.loads(line)
 
                 if not isinstance(record, dict):
-                    raise ValueError("Expected a JSON object")
+                    raise ValueError(
+                        "Expected a JSON object"
+                    )
 
                 records.append(record)
 
@@ -99,51 +111,53 @@ class S3Service:
             IfNoneMatch="*"
         )
 
-        def read_json(
-            self,
-            key: str
-        ) -> dict[str, Any]:
+    def read_json(
+        self,
+        key: str
+    ) -> dict[str, Any]:
 
-            response = self.client.get_object(
-                Bucket=self.bucket,
-                Key=key
+        response = self.client.get_object(
+            Bucket=self.bucket,
+            Key=key
+        )
+
+        with closing(response["Body"]) as body:
+
+            data = json.loads(
+                body.read()
             )
 
-            with closing(response["Body"]) as body:
-                data = json.loads(
-                    body.read()
-                )
+        if not isinstance(data, dict):
 
-            if not isinstance(data, dict):
-                raise ValueError(
-                    "Expected a JSON object"
-                )
-
-            return data
-
-        def list_object_keys(
-            self,
-            prefix: str
-        ) -> list[str]:
-
-            paginator = self.client.get_paginator(
-                "list_objects_v2"
+            raise ValueError(
+                "Expected a JSON object"
             )
 
-            keys = []
+        return data
 
-            for page in paginator.paginate(
-                Bucket=self.bucket,
-                Prefix=prefix
-            ):
+    def list_object_keys(
+        self,
+        prefix: str
+    ) -> list[str]:
 
-                for obj in page.get("Contents", []):
+        paginator = self.client.get_paginator(
+            "list_objects_v2"
+        )
 
-                    key = obj["Key"]
+        keys = []
 
-                    if key.endswith("/"):
-                        continue
+        for page in paginator.paginate(
+            Bucket=self.bucket,
+            Prefix=prefix
+        ):
 
-                    keys.append(key)
+            for obj in page.get("Contents", []):
 
-            return keys
+                key = obj["Key"]
+
+                if key.endswith("/"):
+                    continue
+
+                keys.append(key)
+
+        return keys

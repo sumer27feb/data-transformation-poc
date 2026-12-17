@@ -30,9 +30,28 @@ export interface SourceConfigDetails {
 export interface SourceConfigCreate extends SourceConfigDetails {
   schema: SchemaObject
 }
-export interface SavedSourceConfig extends SourceConfigCreate {
+export interface SavedSourceConfig extends SourceConfigCreate, SourceConfigSummary {}
+
+// Immutable revisions share the same source_id. Older artifacts may omit these fields.
+export interface SourceConfigSummary extends SourceConfigDetails {
   source_id: string
   version: number
+  parent_version?: number | null
+  change_note?: string
   created_at: string
   updated_at: string
+}
+export interface SourceConfigVersionCreate extends SourceConfigCreate {
+  base_version: number
+  change_note: string
+}
+export interface SourceConfigListResponse {
+  count: number
+  configs: SourceConfigSummary[]
+}
+export interface SourceConfigVersionsResponse {
+  source_id: string
+  latest_version: number
+  count: number
+  versions: SourceConfigSummary[]
 }

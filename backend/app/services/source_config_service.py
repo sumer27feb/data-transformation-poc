@@ -1,6 +1,3 @@
-from datetime import datetime, timezone
-from uuid import uuid4
-from typing import Any
 import json
 import re
 
@@ -8,8 +5,6 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from app.services.s3_service import S3Service
-from app.services.schema_inference import infer_schema
 from app.core.config import S3_SOURCE_CONFIG_PREFIX
 
 from app.models.source_config import (
@@ -23,6 +18,10 @@ from app.services.s3_service import S3Service
 from app.services.schema_inference import infer_schema
 
 
+# --------------------------------------------------
+# Service exceptions
+# --------------------------------------------------
+
 class SourceConfigNotFound(Exception):
     pass
 
@@ -33,6 +32,7 @@ class SourceConfigConflict(Exception):
 
 class SourceConfigStorageError(Exception):
     pass
+
 
 # --------------------------------------------------
 # Storage helpers
@@ -105,6 +105,7 @@ def _read_config(
         config.source_id != source_id
         or config.version != version
     ):
+
         raise SourceConfigStorageError(
             "Stored metadata does not match the object key"
         )
@@ -155,6 +156,7 @@ def _discover_versions(
         id_part, filename = parts
 
         try:
+
             config_id = UUID(id_part)
 
         except ValueError:
@@ -209,7 +211,7 @@ def _get_versions(
 
 
 # --------------------------------------------------
-# Existing schema inference
+# Schema inference
 # --------------------------------------------------
 
 def generate_source_schema(
@@ -228,7 +230,7 @@ def generate_source_schema(
 
 
 # --------------------------------------------------
-# Create a new configuration
+# Create a new SourceConfig
 # --------------------------------------------------
 
 def create_source_config(
@@ -260,7 +262,7 @@ def create_source_config(
 
 
 # --------------------------------------------------
-# List saved configurations
+# List saved SourceConfigs
 # --------------------------------------------------
 
 def list_source_configs() -> list[SourceConfigSummary]:
@@ -294,7 +296,7 @@ def list_source_configs() -> list[SourceConfigSummary]:
 
 
 # --------------------------------------------------
-# Retrieve a configuration
+# Retrieve a SourceConfig
 # --------------------------------------------------
 
 def get_source_config(
@@ -439,54 +441,3 @@ def create_source_config_version(
     )
 
     return config, True
-
-def generate_source_schema(
-    key: str,
-    limit: int = 5
-) -> dict[str, Any]:
-
-    s3_service = S3Service()
-
-    records = s3_service.preview_source(key, limit)
-
-    schema = infer_schema(records)
-
-    return schema
-
-def create_source_config(
-    request: SourceConfigCreate
-) -> SourceConfig:
-
-    source_id = uuid4()
-
-    now = datetime.now(timezone.utc)
-
-    source_config = SourceConfig(
-        source_id=source_id,
-        name=request.name,
-        description=request.description,
-        schema=request.schema_,
-        version=1,
-        created_at=now,
-        updated_at=now
-    )
-
-    prefix = S3_SOURCE_CONFIG_PREFIX.rstrip("/")
-
-    key = (
-        f"{prefix}/"
-        f"{source_id}/"
-        f"v{source_config.version}.json"
-    )
-
-    s3_service = S3Service()
-
-    s3_service.write_json(
-        key=key,
-        data=source_config.model_dump(
-            mode="json",
-            by_alias=True
-        )
-    )
-
-    return source_config
