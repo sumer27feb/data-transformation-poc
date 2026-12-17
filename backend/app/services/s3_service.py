@@ -2,7 +2,7 @@ import boto3
 import json
 from contextlib import closing
 
-from config import (
+from app.core.config import (
     AWS_PROFILE,
     AWS_REGION,
     S3_BUCKET_NAME,

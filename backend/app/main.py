@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Query, HTTPException
 from botocore.exceptions import ClientError
-from services.s3_service import S3Service
+from app.services.s3_service import S3Service
 
 app = FastAPI(
     title="Data Transformation POC",
@@ -55,4 +55,4 @@ def preview_source(
         raise HTTPException(502, "S3 request failed")
 
 #.venv\Scripts\activate.bat
-#python -m uvicorn main:app --reload
+#python -m uvicorn app.main:app --reload
