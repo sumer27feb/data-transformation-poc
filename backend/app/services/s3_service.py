@@ -98,3 +98,52 @@ class S3Service:
             ContentType="application/json",
             IfNoneMatch="*"
         )
+
+        def read_json(
+            self,
+            key: str
+        ) -> dict[str, Any]:
+
+            response = self.client.get_object(
+                Bucket=self.bucket,
+                Key=key
+            )
+
+            with closing(response["Body"]) as body:
+                data = json.loads(
+                    body.read()
+                )
+
+            if not isinstance(data, dict):
+                raise ValueError(
+                    "Expected a JSON object"
+                )
+
+            return data
+
+        def list_object_keys(
+            self,
+            prefix: str
+        ) -> list[str]:
+
+            paginator = self.client.get_paginator(
+                "list_objects_v2"
+            )
+
+            keys = []
+
+            for page in paginator.paginate(
+                Bucket=self.bucket,
+                Prefix=prefix
+            ):
+
+                for obj in page.get("Contents", []):
+
+                    key = obj["Key"]
+
+                    if key.endswith("/"):
+                        continue
+
+                    keys.append(key)
+
+            return keys
