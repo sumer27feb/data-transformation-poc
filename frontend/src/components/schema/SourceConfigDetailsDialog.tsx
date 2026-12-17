@@ -1,0 +1,43 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { Save, X } from 'lucide-react'
+import type { SourceConfigDetails } from '../../types/schema'
+
+interface Props {
+  details: SourceConfigDetails
+  onApply: (details: SourceConfigDetails) => void
+  onClose: () => void
+}
+
+export default function SourceConfigDetailsDialog({ details, onApply, onClose }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [name, setName] = useState(details.name)
+  const [description, setDescription] = useState(details.description)
+  useEffect(() => {
+    const element = dialog.current
+    if (element && !element.open) element.showModal()
+    return () => { if (element?.open) element.close() }
+  }, [])
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    const trimmedName = name.trim()
+    if (!trimmedName || trimmedName.length > 100) return
+    onApply({ name: trimmedName, description: description.trim() })
+    onClose()
+  }
+
+  return <dialog ref={dialog} className="edit-dialog config-details-dialog" aria-labelledby="config-details-title" onCancel={event => { event.preventDefault(); onClose() }}>
+    <form onSubmit={submit}>
+      <div className="panel-heading"><h2 id="config-details-title"><Save size={21}/> SourceConfig details</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={20}/></button></div>
+      <div className="dialog-body">
+        <p className="field-note">Give this reusable source data contract a name independent of its original dataset.</p>
+        <label className="editor-label">Configuration name <span className="required-mark">*</span><input autoFocus required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="e.g. Enterprise Patient Schema" /></label>
+        <div className="config-name-hint"><span>Required · 100 characters maximum</span><span>{name.length}/100</span></div>
+        <label className="editor-label">Description <span className="muted">(optional)</span><textarea rows={4} value={description} onChange={event => setDescription(event.target.value)} placeholder="Describe the purpose of this configuration…" /></label>
+        <div className="config-draft-notice"><strong>In-memory draft only</strong><p>These details are kept in this workspace. S3 persistence is not available yet.</p></div>
+      </div>
+      <div className="dialog-footer"><button type="button" className="button outline" onClick={onClose}>Cancel</button><button type="submit" className="button primary" disabled={!name.trim()}>Apply details</button></div>
+    </form>
+  </dialog>
+}
