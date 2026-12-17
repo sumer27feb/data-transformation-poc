@@ -11,3 +11,7 @@ AWS_PROFILE = os.getenv("AWS_PROFILE")
 AWS_REGION = os.getenv("AWS_REGION")
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME")
 S3_RAW_PREFIX = os.getenv("S3_RAW_PREFIX", "raw/")
+S3_SOURCE_CONFIG_PREFIX = os.getenv(
+    "S3_SOURCE_CONFIG_PREFIX",
+    "metadata/source_configs/"
+)

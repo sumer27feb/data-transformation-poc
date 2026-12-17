@@ -25,3 +25,14 @@ export interface SourceConfigDetails {
   name: string
   description: string
 }
+
+// POST /api/source-configs accepts an object-valued JSON Schema.
+export interface SourceConfigCreate extends SourceConfigDetails {
+  schema: SchemaObject
+}
+export interface SavedSourceConfig extends SourceConfigCreate {
+  source_id: string
+  version: number
+  created_at: string
+  updated_at: string
+}

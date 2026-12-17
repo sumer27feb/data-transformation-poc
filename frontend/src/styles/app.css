@@ -161,3 +161,18 @@ input[type=checkbox] { accent-color:var(--teal); width:15px; height:15px; cursor
 .config-summary .field-label:not(:first-child) { margin-top:8px; }
 .config-summary p { white-space:pre-wrap; margin:0; }
 .persistence .config-persist-note { margin:12px 0; }
+
+/* V2.2 — persistence states, using the existing design palette. */
+.status-tag.status-saved {background:#dce7dd;border-color:#b7cbbd;color:var(--teal-dark);}
+.saved-config {margin:12px 0;padding:12px;border:1px solid #cbdad1;border-radius:7px;background:#e8ece3;color:var(--teal-dark);overflow-wrap:anywhere;}
+.saved-heading {display:flex;align-items:center;gap:7px;font-size:13px;}
+.saved-version {margin-left:auto;background:#dce7dd;padding:2px 7px;border-radius:4px;font-size:11px;}
+.saved-config dl {margin:10px 0 0;display:grid;gap:4px;font-size:12px;}
+.saved-config dt {font-size:11px;color:var(--muted);margin-top:4px;}
+.saved-config dd {margin:0;}
+.saved-config code {font-size:11px;}
+.save-error {margin:12px 0;display:flex;align-items:flex-start;gap:8px;padding:10px;background:#f7e9e1;border:1px solid #e1beb1;border-radius:7px;color:#8b3a2a;font-size:12px;overflow-wrap:anywhere;}
+.save-error svg {flex-shrink:0;}
+.save-error p {margin:4px 0;}
+.save-error small {font-size:11px;}
+.save-config-button {height:auto;min-height:39px;white-space:normal;text-align:center;padding-block:8px;}

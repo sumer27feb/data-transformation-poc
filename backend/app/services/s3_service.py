@@ -1,3 +1,4 @@
+from typing import Any
 import boto3
 import json
 from contextlib import closing
@@ -76,3 +77,24 @@ class S3Service:
                     break
 
         return records
+
+    def write_json(
+        self,
+        key: str,
+        data: dict[str, Any]
+    ) -> None:
+
+        body = json.dumps(
+            data,
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False
+        ).encode("utf-8")
+
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ContentType="application/json",
+            IfNoneMatch="*"
+        )

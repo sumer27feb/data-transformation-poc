@@ -1,30 +1,21 @@
-# SchemaCanvas V2.1 — Source Configuration editor
+# SchemaCanvas V2.2 — SourceConfig persistence
 
-Apply this ZIP to the repository root, merging its `frontend/` directory with the existing frontend. Replace the supplied files only. It preserves your package.json, package-lock.json, Vite proxy, main.tsx and all backend files. Based on the V1 archive; keep a copy of any local changes to files included here before replacing them.
+Merge the archive's `frontend/` folder into the existing repository, replacing supplied files. This is the complete V2.1 frontend overlay with persistence changes; package.json, package-lock.json, Vite proxy, main.tsx and backend files are not included or modified. Preserve any local changes before replacing files.
 
 ## Run
 
-Backend (from backend, with its virtual environment): `python -m uvicorn app.main:app --reload`
+Use the existing backend and frontend (`python -m uvicorn app.main:app --reload` in backend, `npm run dev` in frontend). No new dependencies.
 
-Frontend (from frontend): `npm run dev`. Existing V1 dependencies are sufficient. Open http://localhost:5173.
+## Save a SourceConfig
 
-## Edit a schema
+Infer a schema, edit it, and name the configuration. Save SourceConfig submits the name, description and current schema to POST /api/source-configs. If the name is missing, the details dialog opens first; its Save configuration action submits the request. The name is required (1–100 characters), description optional (up to 2,000 characters). The backend generates ID, version and timestamps. During a save, edits and duplicate submissions are disabled. Success displays the returned ID, version and UTC creation time. Errors retain the draft and show that the save was not confirmed.
 
-1. Choose an NDJSON dataset, enter sample count, and click Infer Schema. The response is standard JSON Schema.
-2. Select Root or an object, then Add field. The toolbar identifies the destination object. Select an array's object item to add properties within that array. Empty arrays with no item definition offer Define items; an existing unconstrained item can be given a type through Replace type.
-3. The three-dot action control on a property offers Rename, Duplicate, Replace type, and Remove. The selected field inspector also exposes relevant actions and editable required, nullable, type and description controls. Primitive unions can be edited using checkboxes. Replace type deliberately rebuilds the selected node and requires confirmation. Root is not replaceable/removable.
-4. Undo/Redo maintain up to 100 prior edits. Reset restores the inferred schema and is itself undoable. New inference starts a fresh editing session.
-5. View JSON or Export to download the current edited JSON Schema to your device. The export is a schema document, not a saved SourceConfig wrapper. Reloading the app discards in-memory state.
-6. Focus mode in the top-right hides the sidebar and gives the editor extra space. It is not a network health indicator.
+The last confirmed request snapshot is retained in memory. Editing it changes the status to Unsaved changes; Save as new configuration asks for confirmation and creates a new UUID rather than updating the original. Identical current content cannot be saved twice in the same session. Network retries can still create duplicate artifacts; there is no server-side idempotency. If a save fails, retry requires confirmation. Selecting different inference inputs disables saving until the inputs match the displayed result or a new inference completes. New successful inference clears local save state; previously persisted S3 artifacts remain intact. Reload clears in-memory state. Listing and loading saved configs and creating subsequent versions are future work.
 
-## V2.1: SourceConfig draft details
+## Existing editor
 
-Use Name configuration in the persistence panel to enter a required name (1–100 characters after trimming) and an optional description. Apply details stores them in React state and updates the panel. Edit configuration details reopens the dialog. Cancel discards unapplied changes. New successful inference starts a new draft and asks before replacing existing details or edits. Schema undo/redo/reset operate on the schema only, not the metadata. Reload discards the draft. Export remains a raw JSON Schema export. Save SourceConfig remains disabled; no new API requests or S3 writes.
+Select objects or Root to add fields. Three-dot field actions and the inspector support renaming, duplicating, removing and replacing fields, defining array items, editing required/nullable flags and descriptions. Undo/redo hold up to 100 edits; reset restores the inferred schema and is undoable. Export downloads raw JSON Schema, not the stored SourceConfig wrapper. Focus mode hides the sidebar. Inference status reports requested sample count rather than actual count. Editing targets the standard JSON Schema subset returned by GenSON; general JSON Schema authoring and full metaschema validation remain out of scope.
 
-## Scope and limitations
+## Verification
 
-- No S3 writes. Save SourceConfig is disabled until the persistence API exists.
-- No health polling or new API endpoints. Existing GET /api/sources and POST /api/source-configs/infer are unchanged.
-- Inference status shows requested sample count, not actual count.
-- Schema operations target GenSON's standard subset (properties, required, type, items). Combined/boolean schema branches are shown where present, but general JSON Schema authoring (references, conditional schemas, full validation, etc.) is not implemented. Structural replacement preserves descriptive annotations, but replaces existing structure and validation constraints.
-- All TypeScript/TSX files were syntax checked with the TypeScript compiler; structural utility code passed strict TypeScript compilation and Node assertion checks. V2.1 files were syntax checked; the full React/Vite build and browser-to-backend integration were not run in the local project environment.
+TypeScript/TSX syntax checked; API client and schema types compiled with strict TypeScript. Mocked fetch assertions cover create request, returned metadata and API errors. Full Vite build and live browser/S3 integration were not executed in the user's environment.
