@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { AlertCircle, ChevronDown, History, LoaderCircle, RefreshCw } from 'lucide-react'
 import { listSourceConfigVersions } from '../../services/sourceApi'
-import type { SourceConfigVersionsResponse } from '../../types/schema'
+import { listTargetConfigVersions } from '../../services/targetApi'
+import type { SourceConfigVersionsResponse, TargetConfigVersionsResponse } from '../../types/schema'
 import { formatDate } from '../../utils/configSnapshot'
 
-interface Props { sourceId:string; loadedVersion:number; refreshToken:number; disabled:boolean; onOpen:(version:number,latest:number)=>void; onLatest:(version:number)=>void }
-export default function VersionHistory({sourceId,loadedVersion,refreshToken,disabled,onOpen,onLatest}:Props) {
+interface Props { kind?: 'source'|'target'; sourceId:string; loadedVersion:number; refreshToken:number; disabled:boolean; onOpen:(version:number,latest:number)=>void; onLatest:(version:number)=>void }
+export default function VersionHistory({kind='source',sourceId,loadedVersion,refreshToken,disabled,onOpen,onLatest}:Props) {
   const [expanded,setExpanded]=useState(false)
-  const [data,setData]=useState<SourceConfigVersionsResponse|null>(null)
+  const [data,setData]=useState<SourceConfigVersionsResponse|TargetConfigVersionsResponse|null>(null)
   const [resolvedKey,setResolvedKey]=useState('')
   const [error,setError]=useState('')
   const [revision,setRevision]=useState(0)
@@ -15,10 +16,10 @@ export default function VersionHistory({sourceId,loadedVersion,refreshToken,disa
   const loading=expanded&&resolvedKey!==requestKey
   useEffect(()=>{
     if(!expanded)return
-    const abort=new AbortController()
-    listSourceConfigVersions(sourceId,abort.signal).then(value=>{if(!abort.signal.aborted){setData(value);setError('');onLatest(value.latest_version)}}).catch(e=>{if(!abort.signal.aborted)setError(e instanceof Error?e.message:'Unable to retrieve version history.')}).finally(()=>{if(!abort.signal.aborted)setResolvedKey(requestKey)})
+    const abort=new AbortController();
+    (kind==='target'?listTargetConfigVersions:listSourceConfigVersions)(sourceId,abort.signal).then(value=>{if(!abort.signal.aborted){setData(value);setError('');onLatest(value.latest_version)}}).catch(e=>{if(!abort.signal.aborted)setError(e instanceof Error?e.message:'Unable to retrieve version history.')}).finally(()=>{if(!abort.signal.aborted)setResolvedKey(requestKey)})
     return ()=>abort.abort()
-  },[expanded,sourceId,requestKey,onLatest])
+  },[expanded,sourceId,requestKey,onLatest,kind])
   function refresh(){setError('');setRevision(v=>v+1)}
   function toggle(){if(!expanded){setResolvedKey('');setError('');setRevision(v=>v+1)}setExpanded(v=>!v)}
   return <section className="panel version-history">

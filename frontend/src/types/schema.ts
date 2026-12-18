@@ -55,3 +55,47 @@ export interface SourceConfigVersionsResponse {
   count: number
   versions: SourceConfigSummary[]
 }
+
+
+// User-entered metadata for the unsaved TargetConfig draft.
+export interface TargetConfigDetails {
+  name: string
+  description: string
+}
+
+// POST /api/target-configs accepts an object-valued JSON Schema.
+export interface TargetConfigCreate extends TargetConfigDetails {
+  schema: SchemaObject
+}
+export interface SavedTargetConfig extends TargetConfigCreate, TargetConfigSummary {}
+
+// Immutable revisions share the same target_id. Older artifacts may omit these fields.
+export interface TargetConfigSummary extends TargetConfigDetails {
+  target_id: string
+  version: number
+  parent_version?: number | null
+  change_note?: string
+  created_at: string
+  updated_at: string
+}
+export interface TargetConfigVersionCreate extends TargetConfigCreate {
+  base_version: number
+  change_note: string
+}
+export interface TargetConfigListResponse {
+  count: number
+  configs: TargetConfigSummary[]
+}
+export interface TargetConfigVersionsResponse {
+  target_id: string
+  latest_version: number
+  count: number
+  versions: TargetConfigSummary[]
+}
+
+
+export interface TargetTemplate extends TargetConfigCreate { template_id: string }
+export type ConfigKind = 'source' | 'target'
+export type ConfigSummary = SourceConfigSummary | TargetConfigSummary
+export type SavedConfig = SavedSourceConfig | SavedTargetConfig
+export const configId = (config: ConfigSummary) => 'target_id' in config ? config.target_id : config.source_id

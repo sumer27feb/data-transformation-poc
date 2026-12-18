@@ -234,3 +234,10 @@ input[type=checkbox] { accent-color:var(--teal); width:15px; height:15px; cursor
 .secondary-save-actions .button {height:auto;min-height:36px;white-space:normal;padding-block:7px;font-size:12px;}
 @media(max-width:1050px){.library-grid{grid-template-columns:1fr;}}
 @media(max-width:600px){.source-tabs{gap:13px;}.source-tabs button{font-size:12px;}.library-body{padding:12px;}.history-row{gap:7px;}.history-action{max-width:104px;}.history-toggle .muted{display:none;}.loaded-config-actions{width:100%;}}
+
+
+.target-toolbar { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+.target-toolbar .dataset-control { flex:1; min-width:min(220px,100%); }
+.target-toolbar .button { white-space:nowrap; }
+.target-constraints { margin-top:12px; }
+.target-constraints textarea { font-family:ui-monospace,monospace; }

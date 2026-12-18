@@ -9,8 +9,8 @@ function FieldIcon({ field }: { field: FieldView }) {
   const Icon = types.includes('array') ? Brackets : types.includes('object') ? Box : types.includes('boolean') ? ToggleLeft : types.some(t => t === 'integer' || t === 'number') ? Hash : types.includes('string') ? Type : CircleHelp
   return <Icon size={16} strokeWidth={1.7} className="field-icon"/>
 }
-interface Props { root: FieldView; selected: string; onSelect: (id: string) => void; onAction:(request:EditRequest)=>void; disabled:boolean; reveal:{id:string;serial:number}|null }
-export default function SchemaTree({ root, selected, onSelect, onAction, disabled, reveal }: Props) {
+interface Props { kind?: 'source'|'target'; root: FieldView; selected: string; onSelect: (id: string) => void; onAction:(request:EditRequest)=>void; disabled:boolean; reveal:{id:string;serial:number}|null }
+export default function SchemaTree({ kind = 'source', root, selected, onSelect, onAction, disabled, reveal }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([root.id]))
   const [search, setSearch] = useState('')
   const [menu,setMenu] = useState<string|null>(null)
@@ -56,7 +56,7 @@ export default function SchemaTree({ root, selected, onSelect, onAction, disable
     </div>
   }
   return <section className="panel schema-panel">
-    <div className="panel-heading"><h2><Layers size={21}/> Source Schema</h2><div className="tree-actions"><button onClick={() => setExpanded(new Set(all.filter(n => n.children.length).map(n => n.id)))} className="text-button" disabled={!!query}><ChevronsUpDown size={16}/> Expand all</button><button onClick={() => setExpanded(new Set([root.id]))} className="text-button" disabled={!!query}><ChevronsDownUp size={16}/> Collapse all</button></div></div>
+    <div className="panel-heading"><h2><Layers size={21}/> {kind === 'target' ? 'Target' : 'Source'} Schema</h2><div className="tree-actions"><button onClick={() => setExpanded(new Set(all.filter(n => n.children.length).map(n => n.id)))} className="text-button" disabled={!!query}><ChevronsUpDown size={16}/> Expand all</button><button onClick={() => setExpanded(new Set([root.id]))} className="text-button" disabled={!!query}><ChevronsDownUp size={16}/> Collapse all</button></div></div>
     <div className="schema-tools"><div className="edit-toolbar"><button className="button outline compact" disabled={disabled||!isObjectContainer(addParent)} onClick={()=>action({action:'add',field:addParent})}><Plus size={16}/> Add field</button><span className="edit-target" title={addParent.path}>Parent: <code>{addParent.path}</code></span></div><label className="search-field"><Search size={18}/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search fields or paths…" aria-label="Search schema fields"/></label>
       <div className="stats">{([{label:'Top-level fields',value:counts.fields,Icon:Layers},{label:'Arrays',value:counts.arrays,Icon:Brackets},{label:'Objects',value:counts.objects,Icon:Box},{label:'Primitive fields',value:counts.primitives,Icon:Type}]).map(({label,value,Icon}) => <div className="stat" key={label}><Icon size={17}/><span>{label}</span><strong>{value}</strong></div>)}</div>
     </div>

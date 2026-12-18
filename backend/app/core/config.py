@@ -15,3 +15,8 @@ S3_SOURCE_CONFIG_PREFIX = os.getenv(
     "S3_SOURCE_CONFIG_PREFIX",
     "metadata/source_configs/"
 )
+
+S3_TARGET_CONFIG_PREFIX = os.getenv(
+    "S3_TARGET_CONFIG_PREFIX",
+    "metadata/target_configs/"
+)

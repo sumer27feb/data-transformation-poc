@@ -1,7 +1,7 @@
 
 from fastapi import FastAPI
 
-from app.routers import health, sources, source_configs
+from app.routers import health, sources, source_configs, target_configs
 
 
 app = FastAPI(
@@ -13,5 +13,6 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(sources.router)
 app.include_router(source_configs.router)
+app.include_router(target_configs.router)
 #.venv\Scripts\activate.bat
 #python -m uvicorn app.main:app --reload

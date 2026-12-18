@@ -176,3 +176,13 @@ export interface EditRequest { action: EditAction; field: FieldView }
 export function canReplaceType(field: FieldView) {
   return isProperty(field) || field.pointer[field.pointer.length - 1] === 'items'
 }
+
+
+// Replace only explicitly supported validation keywords, preserving schema structure.
+export function replaceConstraints(root: JSONSchema, field: FieldView, keys: readonly string[], values: Record<string, unknown>): JSONSchema {
+  const next = structuredClone(root)
+  const target = objectAt(next, field.pointer)
+  for (const key of keys) delete target[key]
+  for (const key of keys) if (Object.hasOwn(values,key)) target[key] = values[key]
+  return next
+}
