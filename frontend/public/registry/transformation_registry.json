@@ -1,0 +1,6638 @@
+{
+  "metadata": {
+    "name": "Transformation Registry",
+    "version": "1.0.0",
+    "data_type_registry_version": "1.0.0",
+    "data_type_registry_file": "data_type_registry.json",
+    "spark_baseline_version": "3.5.0",
+    "status": "design"
+  },
+  "$defs": {
+    "logical_type_descriptor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "long",
+            "float",
+            "double",
+            "decimal",
+            "boolean",
+            "date",
+            "timestamp",
+            "array",
+            "object",
+            "map",
+            "null"
+          ]
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "parameters": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "categories": [
+    {
+      "id": "basic",
+      "name": "Basic"
+    },
+    {
+      "id": "string",
+      "name": "String"
+    },
+    {
+      "id": "datetime",
+      "name": "Date and time"
+    },
+    {
+      "id": "numeric",
+      "name": "Numerical"
+    },
+    {
+      "id": "logical",
+      "name": "Conditional and logical"
+    },
+    {
+      "id": "array",
+      "name": "Array"
+    },
+    {
+      "id": "structural",
+      "name": "Structural"
+    }
+  ],
+  "conventions": {
+    "parameter_schema_draft": "2020-12",
+    "parameter_schema_refs": "Resolve local $defs against registry root; validate logical descriptors recursively using data type registry.",
+    "defaults": "Materialize defaults before validating required parameters.",
+    "max_occurrences_null": "unbounded",
+    "input_order": "Port order and occurrence order are preserved.",
+    "type_resolution": "Backend implements named strategies; frontend consumes same rules or resolved types.",
+    "null_policy_native": "Operation-specific Spark semantics, not universal null propagation.",
+    "error_policy": "Compiler must implement declared policies; no execution support implied.",
+    "example_values": "Illustrative JSON representations; temporal values shown as strings.",
+    "execution": "All handlers planned; functions are hints, not executable code."
+  },
+  "transformations": [
+    {
+      "id": "basic.direct",
+      "name": "Direct mapping",
+      "description": "Direct mapping using the configured inputs.",
+      "category": "basic",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "same_as_input",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "basic.direct.v1",
+          "functions": [
+            "col",
+            "alias"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "A"
+          ],
+          "parameters": {},
+          "output": "A"
+        }
+      }
+    },
+    {
+      "id": "basic.cast",
+      "name": "Type conversion",
+      "description": "Type conversion using the configured inputs.",
+      "category": "basic",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "from_parameter",
+            "parameter": "target_type"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target_type": {
+            "$ref": "#/$defs/logical_type_descriptor"
+          }
+        },
+        "required": [
+          "target_type"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "allowed_cast",
+          "input": "value",
+          "parameter": "target_type"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail",
+          "return_null"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "basic.cast.v1",
+          "functions": [
+            "cast",
+            "try_cast"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "123"
+          ],
+          "parameters": {
+            "target_type": {
+              "type": "long"
+            }
+          },
+          "output": 123
+        }
+      }
+    },
+    {
+      "id": "basic.constant",
+      "name": "Constant value",
+      "description": "Constant value using the configured inputs.",
+      "category": "basic",
+      "version": 1,
+      "enabled": true,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "from_parameter",
+            "parameter": "value_type"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "value": {},
+          "value_type": {
+            "$ref": "#/$defs/logical_type_descriptor"
+          }
+        },
+        "required": [
+          "value",
+          "value_type"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "literal_matches_type",
+          "value": "value",
+          "type": "value_type"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "basic.constant.v1",
+          "functions": [
+            "lit"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [],
+          "parameters": {
+            "value": "Patient",
+            "value_type": {
+              "type": "string"
+            }
+          },
+          "output": "Patient"
+        }
+      }
+    },
+    {
+      "id": "basic.default",
+      "name": "Default value",
+      "description": "Default value using the configured inputs.",
+      "category": "basic",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "fallback",
+          "label": "Fallback",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "value",
+              "fallback"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "first_non_null"
+        ],
+        "default_null_policy": "first_non_null",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "basic.default.v1",
+          "functions": [
+            "coalesce"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            null,
+            "Unknown"
+          ],
+          "parameters": {},
+          "output": "Unknown"
+        }
+      }
+    },
+    {
+      "id": "basic.coalesce",
+      "name": "Coalesce",
+      "description": "Coalesce using the configured inputs.",
+      "category": "basic",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 2,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "values"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "first_non_null"
+        ],
+        "default_null_policy": "first_non_null",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "basic.coalesce.v1",
+          "functions": [
+            "coalesce"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            null,
+            "A",
+            "B"
+          ],
+          "parameters": {},
+          "output": "A"
+        }
+      }
+    },
+    {
+      "id": "string.concat",
+      "name": "Concatenate",
+      "description": "Concatenate using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 2,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "delimiter": {
+            "type": "string",
+            "default": " "
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "skip"
+        ],
+        "default_null_policy": "skip",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.concat.v1",
+          "functions": [
+            "concat_ws"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "John",
+            "Doe"
+          ],
+          "parameters": {
+            "delimiter": " "
+          },
+          "output": "John Doe"
+        }
+      }
+    },
+    {
+      "id": "string.split",
+      "name": "Split",
+      "description": "Split using a literal delimiter; compiler escapes regex metacharacters.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "construct_type",
+            "type": "array",
+            "element_type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "delimiter": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": -1,
+            "default": -1
+          }
+        },
+        "required": [
+          "delimiter"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.split.v1",
+          "functions": [
+            "split"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "A,B"
+          ],
+          "parameters": {
+            "delimiter": ","
+          },
+          "output": [
+            "A",
+            "B"
+          ]
+        }
+      }
+    },
+    {
+      "id": "string.upper",
+      "name": "Uppercase",
+      "description": "Uppercase using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.upper.v1",
+          "functions": [
+            "upper"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "john"
+          ],
+          "parameters": {},
+          "output": "JOHN"
+        }
+      }
+    },
+    {
+      "id": "string.lower",
+      "name": "Lowercase",
+      "description": "Lowercase using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.lower.v1",
+          "functions": [
+            "lower"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "JOHN"
+          ],
+          "parameters": {},
+          "output": "john"
+        }
+      }
+    },
+    {
+      "id": "string.title",
+      "name": "Title case",
+      "description": "Title case using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.title.v1",
+          "functions": [
+            "initcap"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "john doe"
+          ],
+          "parameters": {},
+          "output": "John Doe"
+        }
+      }
+    },
+    {
+      "id": "string.trim",
+      "name": "Trim",
+      "description": "Trim using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.trim.v1",
+          "functions": [
+            "trim"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            " A "
+          ],
+          "parameters": {},
+          "output": "A"
+        }
+      }
+    },
+    {
+      "id": "string.ltrim",
+      "name": "Left trim",
+      "description": "Left trim using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.ltrim.v1",
+          "functions": [
+            "ltrim"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            " A "
+          ],
+          "parameters": {},
+          "output": "A "
+        }
+      }
+    },
+    {
+      "id": "string.rtrim",
+      "name": "Right trim",
+      "description": "Right trim using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.rtrim.v1",
+          "functions": [
+            "rtrim"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            " A "
+          ],
+          "parameters": {},
+          "output": " A"
+        }
+      }
+    },
+    {
+      "id": "string.reverse",
+      "name": "Reverse",
+      "description": "Reverse using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.reverse.v1",
+          "functions": [
+            "reverse"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "ABC"
+          ],
+          "parameters": {},
+          "output": "CBA"
+        }
+      }
+    },
+    {
+      "id": "string.replace",
+      "name": "Replace",
+      "description": "Replace using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "search": {
+            "type": "string",
+            "minLength": 1
+          },
+          "replacement": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "search"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.replace.v1",
+          "functions": [
+            "replace"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "A-B"
+          ],
+          "parameters": {
+            "search": "-",
+            "replacement": "/"
+          },
+          "output": "A/B"
+        }
+      }
+    },
+    {
+      "id": "string.substring",
+      "name": "Substring",
+      "description": "Substring using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "start",
+          "length"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.substring.v1",
+          "functions": [
+            "substring"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "PAT123"
+          ],
+          "parameters": {
+            "start": 4,
+            "length": 3
+          },
+          "output": "123"
+        }
+      }
+    },
+    {
+      "id": "string.lpad",
+      "name": "Left padding",
+      "description": "Left padding using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "length": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pad": {
+            "type": "string",
+            "minLength": 1,
+            "default": "0"
+          }
+        },
+        "required": [
+          "length"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.lpad.v1",
+          "functions": [
+            "lpad"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "12"
+          ],
+          "parameters": {
+            "length": 4,
+            "pad": "0"
+          },
+          "output": "0012"
+        }
+      }
+    },
+    {
+      "id": "string.rpad",
+      "name": "Right padding",
+      "description": "Right padding using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "length": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pad": {
+            "type": "string",
+            "minLength": 1,
+            "default": "0"
+          }
+        },
+        "required": [
+          "length"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.rpad.v1",
+          "functions": [
+            "rpad"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "12"
+          ],
+          "parameters": {
+            "length": 4,
+            "pad": "0"
+          },
+          "output": "1200"
+        }
+      }
+    },
+    {
+      "id": "string.length",
+      "name": "String length",
+      "description": "String length using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.length.v1",
+          "functions": [
+            "length"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "John"
+          ],
+          "parameters": {},
+          "output": 4
+        }
+      }
+    },
+    {
+      "id": "string.regex_extract",
+      "name": "Regex extract",
+      "description": "Regex extract using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "group": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.regex_extract.v1",
+          "functions": [
+            "regexp_extract"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "PAT-123"
+          ],
+          "parameters": {
+            "pattern": "[0-9]+",
+            "group": 0
+          },
+          "output": "123"
+        }
+      }
+    },
+    {
+      "id": "string.regex_replace",
+      "name": "Regex replace",
+      "description": "Regex replace using the configured inputs.",
+      "category": "string",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "string.regex_replace.v1",
+          "functions": [
+            "regexp_replace"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "A-1"
+          ],
+          "parameters": {
+            "pattern": "-",
+            "replacement": ""
+          },
+          "output": "A1"
+        }
+      }
+    },
+    {
+      "id": "datetime.parse_date",
+      "name": "Date parsing",
+      "description": "Date parsing using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "date"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail",
+          "return_null"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.parse_date.v1",
+          "functions": [
+            "to_date"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "15082000"
+          ],
+          "parameters": {
+            "format": "ddMMyyyy"
+          },
+          "output": "2000-08-15"
+        }
+      }
+    },
+    {
+      "id": "datetime.parse_timestamp",
+      "name": "Timestamp parsing",
+      "description": "Timestamp parsing using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "timestamp"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail",
+          "return_null"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.parse_timestamp.v1",
+          "functions": [
+            "to_timestamp"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15 12:00:00"
+          ],
+          "parameters": {
+            "format": "yyyy-MM-dd HH:mm:ss"
+          },
+          "output": "2000-08-15T12:00:00"
+        }
+      }
+    },
+    {
+      "id": "datetime.format",
+      "name": "Date formatting",
+      "description": "Date formatting using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "temporal"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.format.v1",
+          "functions": [
+            "date_format"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15"
+          ],
+          "parameters": {
+            "format": "dd-MM-yyyy"
+          },
+          "output": "15-08-2000"
+        }
+      }
+    },
+    {
+      "id": "datetime.reformat",
+      "name": "Date format conversion",
+      "description": "Date format conversion using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "input_format": {
+            "type": "string",
+            "minLength": 1
+          },
+          "output_format": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "input_format",
+          "output_format"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail",
+          "return_null"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.reformat.v1",
+          "functions": [
+            "to_date",
+            "date_format"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "composed_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "15082000"
+          ],
+          "parameters": {
+            "input_format": "ddMMyyyy",
+            "output_format": "dd-MM-yyyy"
+          },
+          "output": "15-08-2000"
+        }
+      }
+    },
+    {
+      "id": "datetime.year",
+      "name": "Extract year",
+      "description": "Extract year using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "temporal"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.year.v1",
+          "functions": [
+            "year"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15"
+          ],
+          "parameters": {},
+          "output": 2000
+        }
+      }
+    },
+    {
+      "id": "datetime.month",
+      "name": "Extract month",
+      "description": "Extract month using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "temporal"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.month.v1",
+          "functions": [
+            "month"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15"
+          ],
+          "parameters": {},
+          "output": 8
+        }
+      }
+    },
+    {
+      "id": "datetime.day",
+      "name": "Extract day",
+      "description": "Extract day using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "temporal"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.day.v1",
+          "functions": [
+            "dayofmonth"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15"
+          ],
+          "parameters": {},
+          "output": 15
+        }
+      }
+    },
+    {
+      "id": "datetime.add_days",
+      "name": "Add days",
+      "description": "Add days using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "date",
+          "label": "Date",
+          "accepted_types": [
+            "date"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "days",
+          "label": "Days",
+          "accepted_types": [
+            "integer"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "date"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.add_days.v1",
+          "functions": [
+            "date_add"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15",
+            2
+          ],
+          "parameters": {},
+          "output": "2000-08-17"
+        }
+      }
+    },
+    {
+      "id": "datetime.subtract_days",
+      "name": "Subtract days",
+      "description": "Subtract days using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "date",
+          "label": "Date",
+          "accepted_types": [
+            "date"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "days",
+          "label": "Days",
+          "accepted_types": [
+            "integer"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "date"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.subtract_days.v1",
+          "functions": [
+            "date_sub"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15",
+            2
+          ],
+          "parameters": {},
+          "output": "2000-08-13"
+        }
+      }
+    },
+    {
+      "id": "datetime.difference",
+      "name": "Date difference",
+      "description": "Date difference using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "end",
+          "label": "End",
+          "accepted_types": [
+            "date"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "start",
+          "label": "Start",
+          "accepted_types": [
+            "date"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.difference.v1",
+          "functions": [
+            "datediff"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "2000-08-15",
+            "2000-08-13"
+          ],
+          "parameters": {},
+          "output": 2
+        }
+      }
+    },
+    {
+      "id": "datetime.current_date",
+      "name": "Current Date",
+      "description": "Current Date using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "date"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": false,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.current_date.v1",
+          "functions": [
+            "current_date"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [],
+          "parameters": {},
+          "output_description": "Value at query evaluation time"
+        }
+      }
+    },
+    {
+      "id": "datetime.current_timestamp",
+      "name": "Current Timestamp",
+      "description": "Current Timestamp using the configured inputs.",
+      "category": "datetime",
+      "version": 1,
+      "enabled": true,
+      "inputs": [],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "timestamp"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": false,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "datetime.current_timestamp.v1",
+          "functions": [
+            "current_timestamp"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [],
+          "parameters": {},
+          "output_description": "Value at query evaluation time"
+        }
+      }
+    },
+    {
+      "id": "numeric.add",
+      "name": "Addition",
+      "description": "Addition using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "add"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.add.v1",
+          "functions": [
+            "+"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 30
+        }
+      }
+    },
+    {
+      "id": "numeric.subtract",
+      "name": "Subtraction",
+      "description": "Subtraction using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "subtract"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.subtract.v1",
+          "functions": [
+            "-"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 10
+        }
+      }
+    },
+    {
+      "id": "numeric.multiply",
+      "name": "Multiplication",
+      "description": "Multiplication using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "multiply"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.multiply.v1",
+          "functions": [
+            "*"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 200
+        }
+      }
+    },
+    {
+      "id": "numeric.divide",
+      "name": "Division",
+      "description": "Division using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "divide"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "return_null"
+        ],
+        "default_error_policy": "return_null"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.divide.v1",
+          "functions": [
+            "try_divide"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 2.0
+        }
+      }
+    },
+    {
+      "id": "numeric.modulo",
+      "name": "Modulo",
+      "description": "Modulo using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "modulo"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.modulo.v1",
+          "functions": [
+            "%"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 0
+        }
+      }
+    },
+    {
+      "id": "numeric.power",
+      "name": "Power",
+      "description": "Power using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "power"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.power.v1",
+          "functions": [
+            "pow"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": 10240000000000
+        }
+      }
+    },
+    {
+      "id": "numeric.abs",
+      "name": "Absolute value",
+      "description": "Absolute value using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "abs"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.abs.v1",
+          "functions": [
+            "abs"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            -12.5
+          ],
+          "parameters": {},
+          "output": 12.5
+        }
+      }
+    },
+    {
+      "id": "numeric.ceil",
+      "name": "Ceiling",
+      "description": "Ceiling using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "ceil"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.ceil.v1",
+          "functions": [
+            "ceil"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            -12.5
+          ],
+          "parameters": {},
+          "output": -12
+        }
+      }
+    },
+    {
+      "id": "numeric.floor",
+      "name": "Floor",
+      "description": "Floor using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "floor"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.floor.v1",
+          "functions": [
+            "floor"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            -12.5
+          ],
+          "parameters": {},
+          "output": -13
+        }
+      }
+    },
+    {
+      "id": "numeric.sqrt",
+      "name": "Square root",
+      "description": "Square root using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "sqrt"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.sqrt.v1",
+          "functions": [
+            "sqrt"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            25
+          ],
+          "parameters": {},
+          "output": 5.0
+        }
+      }
+    },
+    {
+      "id": "numeric.round",
+      "name": "Round",
+      "description": "Round using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "numeric_result",
+            "operation": "round"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scale": {
+            "type": "integer",
+            "default": 2
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.round.v1",
+          "functions": [
+            "round"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            12.567
+          ],
+          "parameters": {
+            "scale": 2
+          },
+          "output": 12.57
+        }
+      }
+    },
+    {
+      "id": "numeric.min",
+      "name": "Minimum across fields",
+      "description": "Minimum across fields using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 2,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "values"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "skip"
+        ],
+        "default_null_policy": "skip",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.min.v1",
+          "functions": [
+            "least"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            10,
+            20,
+            30
+          ],
+          "parameters": {},
+          "output": 10
+        }
+      }
+    },
+    {
+      "id": "numeric.max",
+      "name": "Maximum across fields",
+      "description": "Maximum across fields using the configured inputs.",
+      "category": "numeric",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "numeric"
+          ],
+          "min_occurrences": 2,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "values"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "skip"
+        ],
+        "default_null_policy": "skip",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "numeric.max.v1",
+          "functions": [
+            "greatest"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            10,
+            20,
+            30
+          ],
+          "parameters": {},
+          "output": 30
+        }
+      }
+    },
+    {
+      "id": "logical.if_else",
+      "name": "If-else",
+      "description": "If-else using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "condition",
+          "label": "Condition",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "true_value",
+          "label": "True Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "false_value",
+          "label": "False Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "true_value",
+              "false_value"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.if_else.v1",
+          "functions": [
+            "when",
+            "otherwise"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            true,
+            "Adult",
+            "Minor"
+          ],
+          "parameters": {},
+          "output": "Adult"
+        }
+      }
+    },
+    {
+      "id": "logical.value_map",
+      "name": "Value mapping",
+      "description": "Value mapping using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "from_parameter",
+            "parameter": "output_type"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {},
+                "value": {}
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "output_type": {
+            "$ref": "#/$defs/logical_type_descriptor"
+          },
+          "fallback": {}
+        },
+        "required": [
+          "entries",
+          "output_type",
+          "fallback"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "typed_unique_mapping_entries"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.value_map.v1",
+          "functions": [
+            "when",
+            "otherwise"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "composed_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "M"
+          ],
+          "parameters": {
+            "entries": [
+              {
+                "key": "M",
+                "value": "male"
+              }
+            ],
+            "output_type": {
+              "type": "string"
+            },
+            "fallback": null
+          },
+          "output": "male"
+        }
+      }
+    },
+    {
+      "id": "logical.eq",
+      "name": "Equals",
+      "description": "Equals using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.eq.v1",
+          "functions": [
+            "=="
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "logical.ne",
+      "name": "Not equals",
+      "description": "Not equals using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.ne.v1",
+          "functions": [
+            "!="
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.gt",
+      "name": "Greater than",
+      "description": "Greater than using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.gt.v1",
+          "functions": [
+            ">"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.lt",
+      "name": "Less than",
+      "description": "Less than using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.lt.v1",
+          "functions": [
+            "<"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "logical.gte",
+      "name": "Greater than or equal",
+      "description": "Greater than or equal using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.gte.v1",
+          "functions": [
+            ">="
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.lte",
+      "name": "Less than or equal",
+      "description": "Less than or equal using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "left",
+            "right"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.lte.v1",
+          "functions": [
+            "<="
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            10
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "logical.between",
+      "name": "Between",
+      "description": "Between using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "lower",
+          "label": "Lower",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "upper",
+          "label": "Upper",
+          "accepted_types": [
+            "orderable_scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "common_type",
+          "inputs": [
+            "value",
+            "lower",
+            "upper"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.between.v1",
+          "functions": [
+            "between"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            20,
+            18,
+            60
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.contains",
+      "name": "Contains",
+      "description": "Contains using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.contains.v1",
+          "functions": [
+            "contains"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "ABCD"
+          ],
+          "parameters": {
+            "pattern": "BC"
+          },
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.starts",
+      "name": "Starts with",
+      "description": "Starts with using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.starts.v1",
+          "functions": [
+            "startswith"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "ABCD"
+          ],
+          "parameters": {
+            "pattern": "AB"
+          },
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.ends",
+      "name": "Ends with",
+      "description": "Ends with using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.ends.v1",
+          "functions": [
+            "endswith"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "ABCD"
+          ],
+          "parameters": {
+            "pattern": "CD"
+          },
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.regex",
+      "name": "Regex match",
+      "description": "Regex match using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.regex.v1",
+          "functions": [
+            "rlike"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "ABCD"
+          ],
+          "parameters": {
+            "pattern": "^AB"
+          },
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.in",
+      "name": "In list",
+      "description": "In list using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "scalar"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": "array",
+            "minItems": 1,
+            "items": {}
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "list_matches_input",
+          "input": "value",
+          "parameter": "values"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.in.v1",
+          "functions": [
+            "isin"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "IN"
+          ],
+          "parameters": {
+            "values": [
+              "IN",
+              "US"
+            ]
+          },
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.is_null",
+      "name": "Is null",
+      "description": "Is null using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.is_null.v1",
+          "functions": [
+            "isNull"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            null
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.is_not_null",
+      "name": "Is not null",
+      "description": "Is not null using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.is_not_null.v1",
+          "functions": [
+            "isNotNull"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            null
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "logical.and",
+      "name": "AND",
+      "description": "AND using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.and.v1",
+          "functions": [
+            "&"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            true,
+            false
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "logical.or",
+      "name": "OR",
+      "description": "OR using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "left",
+          "label": "Left",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.or.v1",
+          "functions": [
+            "|"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            true,
+            false
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "logical.not",
+      "name": "NOT",
+      "description": "NOT using the configured inputs.",
+      "category": "logical",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "boolean"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "logical.not.v1",
+          "functions": [
+            "~"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            true
+          ],
+          "parameters": {},
+          "output": false
+        }
+      }
+    },
+    {
+      "id": "array.construct",
+      "name": "Construct array",
+      "description": "Construct array using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "construct_type",
+            "type": "array",
+            "element_resolution": {
+              "strategy": "common_type",
+              "inputs": [
+                "values"
+              ]
+            }
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.construct.v1",
+          "functions": [
+            "array"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "A",
+            "B"
+          ],
+          "parameters": {},
+          "output": [
+            "A",
+            "B"
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.extract",
+      "name": "Extract element",
+      "description": "Zero-based index; out-of-range returns null.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "index",
+          "label": "Index",
+          "accepted_types": [
+            "integer"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "element_type",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.extract.v1",
+          "functions": [
+            "get"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              "A",
+              "B"
+            ],
+            0
+          ],
+          "parameters": {},
+          "output": "A"
+        }
+      }
+    },
+    {
+      "id": "array.length",
+      "name": "Array length",
+      "description": "Array length using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "integer"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.length.v1",
+          "functions": [
+            "size"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              "A",
+              "B"
+            ]
+          ],
+          "parameters": {},
+          "output": 2
+        }
+      }
+    },
+    {
+      "id": "array.merge",
+      "name": "Merge arrays",
+      "description": "Merge arrays using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 2,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "common_type",
+            "inputs": [
+              "values"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.merge.v1",
+          "functions": [
+            "concat"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              1,
+              2
+            ],
+            [
+              3
+            ]
+          ],
+          "parameters": {},
+          "output": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.distinct",
+      "name": "Remove duplicates",
+      "description": "Remove duplicates using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "same_as_input",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "equality_comparable_element",
+          "input": "value"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.distinct.v1",
+          "functions": [
+            "array_distinct"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              1,
+              1,
+              2
+            ]
+          ],
+          "parameters": {},
+          "output": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.sort",
+      "name": "Sort array",
+      "description": "Sort array using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "same_as_input",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "orderable_element",
+          "input": "value"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.sort.v1",
+          "functions": [
+            "array_sort"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              3,
+              1,
+              2
+            ]
+          ],
+          "parameters": {},
+          "output": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.reverse",
+      "name": "Reverse array",
+      "description": "Reverse array using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "same_as_input",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.reverse.v1",
+          "functions": [
+            "reverse"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              1,
+              2
+            ]
+          ],
+          "parameters": {},
+          "output": [
+            2,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.join",
+      "name": "Array to string",
+      "description": "Array to string using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "delimiter": {
+            "type": "string",
+            "default": ","
+          },
+          "null_replacement": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "delimiter"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "array_element_type",
+          "input": "value",
+          "accepted_types": [
+            "string"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.join.v1",
+          "functions": [
+            "array_join"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              "A",
+              "B"
+            ]
+          ],
+          "parameters": {
+            "delimiter": ","
+          },
+          "output": "A,B"
+        }
+      }
+    },
+    {
+      "id": "array.flatten",
+      "name": "Flatten array",
+      "description": "Flatten array using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "element_type",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "array_element_type",
+          "input": "value",
+          "accepted_types": [
+            "array"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.flatten.v1",
+          "functions": [
+            "flatten"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              [
+                1,
+                2
+              ],
+              [
+                3
+              ]
+            ]
+          ],
+          "parameters": {},
+          "output": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "id": "array.contains",
+      "name": "Array contains",
+      "description": "Array contains using the configured inputs.",
+      "category": "array",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "array"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "element",
+          "label": "Element",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "boolean"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "element_compatible",
+          "array": "value",
+          "element": "element"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "array.contains.v1",
+          "functions": [
+            "array_contains"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            [
+              1,
+              2
+            ],
+            2
+          ],
+          "parameters": {},
+          "output": true
+        }
+      }
+    },
+    {
+      "id": "structural.object",
+      "name": "Construct object",
+      "description": "Construct object using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "fields",
+          "label": "Fields",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true,
+          "binding_metadata": {
+            "type": "object",
+            "properties": {
+              "field_name": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "field_name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "construct_type",
+            "type": "object",
+            "input": "fields",
+            "field_name_from": "field_name"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "unique_binding_names",
+          "input": "fields"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.object.v1",
+          "functions": [
+            "struct"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "John",
+            30
+          ],
+          "binding_metadata": [
+            {
+              "field_name": "name"
+            },
+            {
+              "field_name": "age"
+            }
+          ],
+          "parameters": {},
+          "output": {
+            "name": "John",
+            "age": 30
+          }
+        }
+      }
+    },
+    {
+      "id": "structural.field",
+      "name": "Extract nested field",
+      "description": "Extract nested field using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "object"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "field_type",
+            "input": "value",
+            "parameter": "path"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.field.v1",
+          "functions": [
+            "getField"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            {
+              "name": {
+                "first": "John"
+              }
+            }
+          ],
+          "parameters": {
+            "path": [
+              "name",
+              "first"
+            ]
+          },
+          "output": "John"
+        }
+      }
+    },
+    {
+      "id": "structural.map",
+      "name": "Construct key-value map",
+      "description": "Construct key-value map using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "keys",
+          "label": "Keys",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "values",
+          "label": "Values",
+          "accepted_types": [
+            "any"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": null,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "construct_type",
+            "type": "map",
+            "key_type": "string",
+            "value_resolution": {
+              "strategy": "common_type",
+              "inputs": [
+                "values"
+              ]
+            }
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "equal_occurrences",
+          "inputs": [
+            "keys",
+            "values"
+          ]
+        },
+        {
+          "rule": "non_null_unique_map_keys",
+          "input": "keys"
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.map.v1",
+          "functions": [
+            "create_map"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": {
+            "keys": [
+              "a",
+              "b"
+            ],
+            "values": [
+              1,
+              2
+            ]
+          },
+          "parameters": {},
+          "output": {
+            "a": 1,
+            "b": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "structural.map_value",
+      "name": "Extract map value",
+      "description": "Extract map value using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "map"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        },
+        {
+          "id": "key",
+          "label": "Key",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "element_type",
+            "input": "value"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.map_value.v1",
+          "functions": [
+            "element_at"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            {
+              "a": 1
+            },
+            "a"
+          ],
+          "parameters": {},
+          "output": 1
+        }
+      }
+    },
+    {
+      "id": "structural.parse_json",
+      "name": "Parse JSON",
+      "description": "Parse JSON using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "string"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "from_schema",
+            "parameter": "schema"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "$ref": "#/$defs/logical_type_descriptor"
+          }
+        },
+        "required": [
+          "schema"
+        ],
+        "additionalProperties": false
+      },
+      "constraints": [
+        {
+          "rule": "parameter_type_in",
+          "parameter": "schema",
+          "types": [
+            "object",
+            "array",
+            "map"
+          ]
+        }
+      ],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail",
+          "return_null"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.parse_json.v1",
+          "functions": [
+            "from_json"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            "{\"a\":1}"
+          ],
+          "parameters": {
+            "schema": {
+              "type": "object",
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "a",
+                    "type": {
+                      "type": "long"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "output": {
+            "a": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "structural.serialize_json",
+      "name": "Serialize JSON",
+      "description": "Serialize JSON using the configured inputs.",
+      "category": "structural",
+      "version": 1,
+      "enabled": true,
+      "inputs": [
+        {
+          "id": "value",
+          "label": "Value",
+          "accepted_types": [
+            "complex"
+          ],
+          "min_occurrences": 1,
+          "max_occurrences": 1,
+          "ordered": true,
+          "allow_literal": true
+        }
+      ],
+      "outputs": [
+        {
+          "id": "result",
+          "label": "Result",
+          "type_resolution": {
+            "strategy": "fixed",
+            "type": "string"
+          }
+        }
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ignore_null_fields": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "constraints": [],
+      "behavior": {
+        "deterministic": true,
+        "execution_scope": "record",
+        "supported_null_policies": [
+          "native"
+        ],
+        "default_null_policy": "native",
+        "supported_error_policies": [
+          "fail"
+        ],
+        "default_error_policy": "fail"
+      },
+      "execution": {
+        "pyspark": {
+          "handler_id": "structural.serialize_json.v1",
+          "functions": [
+            "to_json"
+          ],
+          "minimum_spark_version": "3.5.0",
+          "implementation_type": "native_expression",
+          "implementation_status": "planned"
+        }
+      },
+      "presentation": {
+        "example": {
+          "inputs": [
+            {
+              "a": 1
+            }
+          ],
+          "parameters": {
+            "ignore_null_fields": false
+          },
+          "output": "{\"a\":1}"
+        }
+      }
+    }
+  ]
+}

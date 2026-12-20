@@ -6,13 +6,13 @@ const entries = [
   { label: 'Home', Icon: Home },
   { label: 'Source Configuration', Icon: Database, page: 'source' as const },
   { label: 'Target Configuration', Icon: Target, page: 'target' as const },
-  { label: 'Mapping', Icon: Workflow },
+  { label: 'Mapping Studio', Icon: Workflow, page: 'mapping' as const },
   { label: 'Transform & Run', Icon: Play },
   { label: 'Jobs', Icon: ListChecks },
   { label: 'Monitoring', Icon: ChartNoAxesColumn },
   { label: 'Settings', Icon: Settings },
 ]
-export default function AppShell({ children, page, onNavigate }: { children: ReactNode; page:'source'|'target'; onNavigate:(page:'source'|'target')=>void }) {
+export default function AppShell({ children, page, onNavigate }: { children: ReactNode; page:'source'|'target'|'mapping'; onNavigate:(page:'source'|'target'|'mapping')=>void }) {
   const [open, setOpen] = useState(false)
   const [focused,setFocused]=useState(false)
   return <div className={`app-shell ${focused ? 'focus-mode' : ''}`}>
@@ -25,7 +25,7 @@ export default function AppShell({ children, page, onNavigate }: { children: Rea
     </aside>
     {open && <button className="mobile-scrim" onClick={() => setOpen(false)} aria-label="Close navigation"/>}
     <div className="main-area">
-      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setOpen(true)}><Menu size={22}/></button><div className="breadcrumb">Workspace <span>/</span> <strong>{page==='source'?'Source':'Target'} Configuration</strong></div><button className="focus-control" aria-pressed={focused} onClick={()=>{setFocused(v=>!v);setOpen(false)}} title={focused?'Restore navigation sidebar':'Hide navigation to give the editor more room'}>{focused?<PanelLeftOpen size={17}/>:<PanelLeftClose size={17}/>}<span>{focused?'Exit focus':'Focus mode'}</span></button></header>
+      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setOpen(true)}><Menu size={22}/></button><div className="breadcrumb">Workspace <span>/</span> <strong>{page==='mapping'?'Mapping Studio':page==='source'?'Source Configuration':'Target Configuration'}</strong></div><button className="focus-control" aria-pressed={focused} onClick={()=>{setFocused(v=>!v);setOpen(false)}} title={focused?'Restore navigation sidebar':'Hide navigation to give the editor more room'}>{focused?<PanelLeftOpen size={17}/>:<PanelLeftClose size={17}/>}<span>{focused?'Exit focus':'Focus mode'}</span></button></header>
       <main className="workspace">{children}</main>
     </div>
   </div>

@@ -1,0 +1,381 @@
+{
+  "metadata": {
+    "name": "Data Type Registry",
+    "version": "1.0.0",
+    "description": "Common logical data type definitions for the data transformation framework.",
+    "json_schema_version": "2020-12",
+    "spark_baseline_version": "3.5.0"
+  },
+  "logical_types": {
+    "string": {
+      "category": "scalar",
+      "display_name": "String",
+      "json_schema_type": "string",
+      "spark_type": "StringType",
+      "parameterized": false
+    },
+    "integer": {
+      "category": "numeric",
+      "display_name": "Integer (32-bit)",
+      "json_schema_type": "integer",
+      "spark_type": "IntegerType",
+      "parameterized": false,
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "long": {
+      "category": "numeric",
+      "display_name": "Long (64-bit)",
+      "json_schema_type": "integer",
+      "spark_type": "LongType",
+      "parameterized": false,
+      "minimum": "-9223372036854775808",
+      "maximum": "9223372036854775807"
+    },
+    "float": {
+      "category": "numeric",
+      "display_name": "Float (32-bit)",
+      "json_schema_type": "number",
+      "spark_type": "FloatType",
+      "parameterized": false
+    },
+    "double": {
+      "category": "numeric",
+      "display_name": "Double (64-bit)",
+      "json_schema_type": "number",
+      "spark_type": "DoubleType",
+      "parameterized": false
+    },
+    "decimal": {
+      "category": "numeric",
+      "display_name": "Decimal",
+      "json_schema_type": "number",
+      "spark_type": "DecimalType",
+      "parameterized": true,
+      "parameters": {
+        "precision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 38,
+          "default": 18
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 38,
+          "default": 2
+        }
+      },
+      "constraints": ["scale_lte_precision"]
+    },
+    "boolean": {
+      "category": "scalar",
+      "display_name": "Boolean",
+      "json_schema_type": "boolean",
+      "spark_type": "BooleanType",
+      "parameterized": false
+    },
+    "date": {
+      "category": "temporal",
+      "display_name": "Date",
+      "json_schema_type": "string",
+      "json_schema_format": "date",
+      "spark_type": "DateType",
+      "parameterized": false
+    },
+    "timestamp": {
+      "category": "temporal",
+      "display_name": "Timestamp",
+      "json_schema_type": "string",
+      "json_schema_format": "date-time",
+      "spark_type": "TimestampType",
+      "parameterized": false
+    },
+    "array": {
+      "category": "complex",
+      "display_name": "Array",
+      "json_schema_type": "array",
+      "spark_type": "ArrayType",
+      "parameterized": true,
+      "parameters": {
+        "element_type": {
+          "type": "logical_type_descriptor",
+          "required": true
+        },
+        "contains_null": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "object": {
+      "category": "complex",
+      "display_name": "Object",
+      "json_schema_type": "object",
+      "spark_type": "StructType",
+      "parameterized": true,
+      "parameters": {
+        "fields": {
+          "type": "field_descriptor_list",
+          "required": true
+        }
+      }
+    },
+    "map": {
+      "category": "complex",
+      "display_name": "Map",
+      "json_schema_type": "object",
+      "spark_type": "MapType",
+      "parameterized": true,
+      "parameters": {
+        "key_type": {
+          "type": "logical_type_descriptor",
+          "required": true,
+          "allowed_types": ["string"]
+        },
+        "value_type": {
+          "type": "logical_type_descriptor",
+          "required": true
+        },
+        "value_contains_null": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "null": {
+      "category": "special",
+      "display_name": "Null",
+      "json_schema_type": "null",
+      "spark_type": "NullType",
+      "parameterized": false
+    },
+    "unknown": {
+      "category": "special",
+      "display_name": "Unknown",
+      "json_schema_type": null,
+      "spark_type": null,
+      "parameterized": false,
+      "executable": false
+    }
+  },
+  "type_groups": {
+    "numeric": ["integer", "long", "float", "double", "decimal"],
+    "integral": ["integer", "long"],
+    "fractional": ["float", "double", "decimal"],
+    "temporal": ["date", "timestamp"],
+    "scalar": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean",
+      "date",
+      "timestamp"
+    ],
+    "complex": ["array", "object", "map"],
+    "collection": ["array", "map"],
+    "orderable_scalar": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "date",
+      "timestamp",
+      "boolean"
+    ],
+    "any": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean",
+      "date",
+      "timestamp",
+      "array",
+      "object",
+      "map",
+      "null"
+    ]
+  },
+  "json_schema_mapping": {
+    "default_mappings": {
+      "string": "string",
+      "integer": "long",
+      "number": "double",
+      "boolean": "boolean",
+      "array": "array",
+      "object": "object",
+      "null": "null"
+    },
+    "format_mappings": {
+      "date": {
+        "base_type": "string",
+        "semantic_type": "date",
+        "requires_parsing": true
+      },
+      "date-time": {
+        "base_type": "string",
+        "semantic_type": "timestamp",
+        "requires_parsing": true
+      }
+    },
+    "array_resolution": {
+      "strategy": "recursive_items",
+      "missing_items_type": "unknown",
+      "heterogeneous_items_strategy": "resolve_common_type"
+    },
+    "object_resolution": {
+      "strategy": "recursive_properties",
+      "default_type": "object",
+      "dynamic_properties_type": "map",
+      "mixed_properties_strategy": "require_explicit_resolution"
+    },
+    "nullable_resolution": {
+      "strategy": "separate_nullability",
+      "remove_null_from_type_union": true
+    },
+    "union_resolution": {
+      "single_non_null_type": "use_remaining_type",
+      "compatible_numeric_types": "resolve_common_type",
+      "incompatible_types": "unknown"
+    },
+    "unresolved_schema_type": "unknown"
+  },
+  "cast_rules": {
+    "string": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean",
+      "date",
+      "timestamp"
+    ],
+    "integer": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean"
+    ],
+    "long": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean"
+    ],
+    "float": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean"
+    ],
+    "double": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean"
+    ],
+    "decimal": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean"
+    ],
+    "boolean": [
+      "string",
+      "boolean",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal"
+    ],
+    "date": ["string", "date", "timestamp"],
+    "timestamp": ["string", "date", "timestamp"],
+    "array": [],
+    "object": [],
+    "map": [],
+    "null": [
+      "string",
+      "integer",
+      "long",
+      "float",
+      "double",
+      "decimal",
+      "boolean",
+      "date",
+      "timestamp",
+      "array",
+      "object",
+      "map"
+    ],
+    "unknown": []
+  },
+  "compatibility_rules": {
+    "exact_type_match": true,
+    "allow_implicit_string_to_numeric": false,
+    "allow_implicit_numeric_to_string": false,
+    "allow_implicit_string_to_temporal": false,
+    "allow_implicit_boolean_to_numeric": false,
+    "allow_implicit_complex_to_string": false,
+    "allow_implicit_lossy_conversion": false,
+    "implicit_widening": {
+      "integer": ["long", "double"],
+      "long": [],
+      "float": ["double"],
+      "double": [],
+      "decimal": []
+    },
+    "numeric_common_type": {
+      "strategy": "spark_numeric_resolution",
+      "decimal_strategy": "spark_decimal_resolution",
+      "allow_precision_loss": false,
+      "on_incompatible_types": "require_explicit_cast"
+    },
+    "null_compatibility": {
+      "compatible_with_nullable_types": true,
+      "compatible_with_non_nullable_types": false
+    },
+    "array_compatibility": {
+      "strategy": "recursive_element_type_check",
+      "validate_element_nullability": true
+    },
+    "object_compatibility": {
+      "strategy": "recursive_field_type_check",
+      "match_fields_by": "name",
+      "validate_required_fields": true
+    },
+    "map_compatibility": {
+      "strategy": "recursive_key_value_type_check",
+      "validate_value_nullability": true
+    },
+    "unknown_compatibility": {
+      "allow_execution": false,
+      "require_explicit_resolution": true
+    }
+  }
+}
