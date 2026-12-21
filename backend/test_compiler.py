@@ -20971,6 +20971,2585 @@ class TestExpressionCompiler(unittest.TestCase):
         )
 
 
+# ==================================================
+# STAGE 3 - TARGET BUILDER TESTS
+# ==================================================
+
+from dataclasses import replace, FrozenInstanceError
+
+from app.compiler.target_builder import (
+    TARGET_BUILDER_STAGE,
+    TargetRuntimeCheck,
+    TargetField,
+    TargetObject,
+    TargetProjection,
+    TargetBuilder,
+    build_target,
+)
+
+
+class TestTargetBuilder(unittest.TestCase):
+
+    def setUp(self):
+        self.fixture = TestExpressionCompiler()
+        self.fixture.setUp()
+
+        self.context = self.fixture.context
+        self.builder = TargetBuilder(self.context)
+
+        self.compiled = compile_expressions(
+            self.context
+        )
+
+        self.result_pointer = "#/properties/result"
+
+    # ==============================================
+    # SHARED HELPERS
+    # ==============================================
+
+    def source(self, field, metadata=None):
+        return self.fixture.source(field, metadata)
+
+    def literal(self, value, metadata=None):
+        return self.fixture.literal(value, metadata)
+
+    def reference(self, node_id):
+        return self.fixture.reference(node_id)
+
+    def node(
+        self,
+        operation,
+        bindings=None,
+        parameters=None,
+        **kwargs,
+    ):
+        return self.fixture.node(
+            operation,
+            bindings,
+            parameters,
+            **kwargs,
+        )
+
+    def direct(
+        self,
+        source,
+        *,
+        node_id="n1",
+        target="#/properties/result",
+    ):
+        return self.node(
+            "basic.direct",
+            {"value": [self.source(source)]},
+            node_id=node_id,
+            target=target,
+        )
+
+    def target_of(self, schema):
+        return self.fixture.target_of(schema)
+
+    def make_context(
+        self,
+        nodes,
+        *,
+        target_schema=None,
+        source_schema=None,
+    ):
+        return self.fixture.make_context(
+            nodes,
+            target_schema=target_schema,
+            source_schema=source_schema,
+        )
+
+    def build_nodes(
+        self,
+        nodes,
+        *,
+        target_schema=None,
+        source_schema=None,
+    ):
+        context = self.make_context(
+            nodes,
+            target_schema=target_schema,
+            source_schema=source_schema,
+        )
+
+        return build_target(context)
+
+    def assert_target_error(
+        self,
+        callback,
+        *,
+        pointer=None,
+    ):
+        with self.assertRaises(
+            CompilationError
+        ) as caught:
+            callback()
+
+        error = caught.exception
+
+        self.assertEqual(
+            error.stage,
+            TARGET_BUILDER_STAGE,
+        )
+
+        if pointer is not None:
+            self.assertEqual(
+                error.field_pointer,
+                pointer,
+            )
+
+        return error
+
+    def make_nested_context(self):
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "patientId": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "object",
+                    "properties": {
+                        "given": {
+                            "type": "string"
+                        },
+                        "family": {
+                            "type": "string"
+                        },
+                        "middle": {
+                            "type": "string"
+                        },
+                    },
+                    "required": [
+                        "given",
+                        "family",
+                    ],
+                    "additionalProperties": False,
+                },
+                "address": {
+                    "type": "string"
+                },
+            },
+            "required": [
+                "patientId",
+                "name",
+            ],
+            "additionalProperties": False,
+        }
+
+        # Deliberately different from schema order.
+        nodes = [
+            self.direct(
+                "nickname",
+                node_id="family",
+                target=(
+                    "#/properties/name/properties/family"
+                ),
+            ),
+            self.direct(
+                "id",
+                node_id="patient",
+                target="#/properties/patientId",
+            ),
+            self.node(
+                "string.upper",
+                {"value": [self.source("name")]},
+                node_id="given",
+                target=(
+                    "#/properties/name/properties/given"
+                ),
+            ),
+        ]
+
+        return self.make_context(
+            nodes,
+            target_schema=target_schema,
+        )
+
+    def build_nested(self):
+        return build_target(
+            self.make_nested_context()
+        )
+
+    def make_whole_object_context(self):
+        target_schema = self.target_of({
+            "type": "object",
+            "properties": {
+                "city": {"type": "string"},
+                "country": {"type": "string"},
+            },
+            "required": ["city"],
+            "additionalProperties": False,
+        })
+
+        return self.make_context(
+            [self.direct("details")],
+            target_schema=target_schema,
+        )
+
+    def build_whole_object(self):
+        return build_target(
+            self.make_whole_object_context()
+        )
+
+    def check_kinds(self, projection, pointer=None):
+        return {
+            check.kind
+            for check in (
+                projection.get_target_runtime_checks(
+                    pointer
+                )
+            )
+        }
+
+    # ==============================================
+    # 01 - PUBLIC ENTRY POINTS
+    # ==============================================
+
+    def test_builder_created(self):
+        self.assertIsInstance(
+            self.builder,
+            TargetBuilder,
+        )
+
+    def test_invalid_context_rejected(self):
+        self.assert_target_error(
+            lambda: TargetBuilder(None)
+        )
+
+    def test_build_without_compiled_plan(self):
+        result = self.builder.build()
+
+        self.assertIsInstance(
+            result,
+            TargetProjection,
+        )
+
+    def test_build_with_compiled_plan(self):
+        result = self.builder.build(
+            self.compiled
+        )
+
+        self.assertIs(
+            result.compiled_plan,
+            self.compiled,
+        )
+
+    def test_convenience_function(self):
+        result = build_target(
+            self.context
+        )
+
+        self.assertIsInstance(
+            result,
+            TargetProjection,
+        )
+
+    def test_convenience_with_compiled_plan(self):
+        result = build_target(
+            self.context,
+            self.compiled,
+        )
+
+        self.assertIs(
+            result.compiled_plan,
+            self.compiled,
+        )
+
+    def test_explicit_implicit_build_equivalent(self):
+        implicit = self.builder.build()
+
+        explicit = self.builder.build(
+            self.compiled
+        )
+
+        self.assertEqual(
+            implicit.to_dict(),
+            explicit.to_dict(),
+        )
+
+    def test_invalid_compiled_plan_rejected(self):
+        self.assert_target_error(
+            lambda: self.builder.build({})
+        )
+
+    def test_foreign_compiled_plan_rejected(self):
+        context = self.make_context([
+            self.node(
+                "string.upper",
+                {"value": [self.source("name")]},
+            )
+        ])
+
+        foreign = compile_expressions(context)
+
+        self.assert_target_error(
+            lambda: self.builder.build(foreign)
+        )
+
+    def test_modified_compiled_expression_rejected(self):
+        original = self.compiled.nodes[0]
+
+        modified = replace(
+            original,
+            expression=ir.literal(
+                "unexpected",
+                original.output_type,
+            ),
+        )
+
+        modified_plan = CompiledExpressionPlan(
+            validated_plan=(
+                self.compiled.validated_plan
+            ),
+            nodes=(modified,),
+        )
+
+        self.assert_target_error(
+            lambda: self.builder.build(
+                modified_plan
+            )
+        )
+
+    # ==============================================
+    # 02 - BASIC TARGET FIELD
+    # ==============================================
+
+    def test_target_field_created(self):
+        result = self.builder.build()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item,
+            TargetField,
+        )
+
+    def test_target_field_name(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(item.name, "result")
+
+    def test_target_field_path(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.path,
+            ("result",),
+        )
+
+    def test_target_field_pointer(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.pointer,
+            self.result_pointer,
+        )
+
+    def test_target_field_parent_path(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.parent_path,
+            (),
+        )
+
+    def test_target_field_required(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(item.required)
+
+    def test_target_field_nonnullable(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertFalse(item.nullable)
+
+    def test_target_field_assigned(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(item.is_assigned)
+        self.assertFalse(item.is_constructed)
+
+    def test_target_field_node_identity(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(item.node_id, "n1")
+
+    def test_target_field_node_reference(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.NodeReferenceExpression,
+        )
+
+        self.assertEqual(
+            item.expression.node_id,
+            "n1",
+        )
+
+    def test_target_field_declared_type(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.declared_type.name,
+            "string",
+        )
+
+    def test_target_field_expression_type(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.expression_type,
+            item.expression.data_type,
+        )
+
+    def test_target_field_no_children(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(item.children, ())
+        self.assertEqual(item.child_count, 0)
+
+    def test_target_field_primitive_flags(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assertFalse(item.is_object)
+        self.assertFalse(item.is_array)
+        self.assertFalse(item.is_map)
+
+    def test_target_field_is_frozen(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        with self.assertRaises(FrozenInstanceError):
+            item.node_id = "other"
+
+    def test_target_field_invalid_path_rejected(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                item,
+                path=("different",),
+            )
+        )
+
+    def test_target_field_empty_path_rejected(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(item, path=())
+        )
+
+    def test_target_field_invalid_required_flag(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(item, required=1)
+        )
+
+    def test_target_field_invalid_expression(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(item, expression=None)
+        )
+
+    def test_target_field_wrong_node_reference(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                item,
+                expression=ir.node_reference(
+                    "other",
+                    item.expression_type,
+                ),
+            )
+        )
+
+    def test_target_field_missing_assignment(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: replace(item, node_id=None)
+        )
+
+    def test_target_field_unknown_child(self):
+        item = self.builder.build().get_field(
+            self.result_pointer
+        )
+
+        self.assert_target_error(
+            lambda: item.get_child("missing")
+        )
+
+    # ==============================================
+    # 03 - ROOT TARGET OBJECT
+    # ==============================================
+
+    def test_root_object_created(self):
+        result = self.builder.build()
+
+        self.assertIsInstance(
+            result.root,
+            TargetObject,
+        )
+
+    def test_root_pointer(self):
+        self.assertEqual(
+            self.builder.build().root.pointer,
+            "#",
+        )
+
+    def test_root_field_count(self):
+        self.assertEqual(
+            self.builder.build().root.field_count,
+            1,
+        )
+
+    def test_root_declared_object_type(self):
+        root = self.builder.build().root
+
+        self.assertEqual(
+            root.declared_type.name,
+            "object",
+        )
+
+    def test_root_expression_object_type(self):
+        root = self.builder.build().root
+
+        self.assertEqual(
+            root.expression_type.name,
+            "object",
+        )
+
+        self.assertFalse(
+            root.expression_type.nullable
+        )
+
+    def test_root_get_field(self):
+        result = self.builder.build()
+
+        self.assertIs(
+            result.root.get_field("result"),
+            result.get_field(self.result_pointer),
+        )
+
+    def test_root_unknown_field(self):
+        root = self.builder.build().root
+
+        self.assert_target_error(
+            lambda: root.get_field("missing")
+        )
+
+    def test_root_projection_alias(self):
+        projection = self.builder.build().projection
+
+        self.assertEqual(len(projection), 1)
+
+        self.assertIsInstance(
+            projection[0],
+            ir.AliasExpression,
+        )
+
+        self.assertEqual(
+            projection[0].name,
+            "result",
+        )
+
+    def test_root_projection_alias_type(self):
+        result = self.builder.build()
+
+        self.assertEqual(
+            result.projection[0].data_type,
+            result.get_field(
+                self.result_pointer
+            ).expression_type,
+        )
+
+    def test_root_empty_fields_rejected(self):
+        root = self.builder.build().root
+
+        self.assert_target_error(
+            lambda: replace(root, fields=())
+        )
+
+    def test_root_duplicate_fields_rejected(self):
+        root = self.builder.build().root
+
+        self.assert_target_error(
+            lambda: replace(
+                root,
+                fields=(
+                    root.fields[0],
+                    root.fields[0],
+                ),
+            )
+        )
+
+    def test_root_nullable_expression_rejected(self):
+        root = self.builder.build().root
+
+        self.assert_target_error(
+            lambda: replace(
+                root,
+                expression_type=(
+                    root.expression_type
+                    .with_nullable(True)
+                ),
+            )
+        )
+
+    def test_root_is_frozen(self):
+        root = self.builder.build().root
+
+        with self.assertRaises(FrozenInstanceError):
+            root.fields = ()
+
+    # ==============================================
+    # 04 - TARGET PROJECTION CONTRACT
+    # ==============================================
+
+    def test_projection_root_field_count(self):
+        self.assertEqual(
+            self.builder.build().root_field_count,
+            1,
+        )
+
+    def test_projection_field_count(self):
+        self.assertEqual(
+            self.builder.build().field_count,
+            1,
+        )
+
+    def test_projection_assigned_count(self):
+        self.assertEqual(
+            self.builder.build().assigned_field_count,
+            1,
+        )
+
+    def test_projection_constructed_count(self):
+        self.assertEqual(
+            self.builder.build()
+                .constructed_object_count,
+            0,
+        )
+
+    def test_projection_whole_object_count(self):
+        self.assertEqual(
+            self.builder.build()
+                .whole_object_assignment_count,
+            0,
+        )
+
+    def test_projection_omitted_count(self):
+        self.assertEqual(
+            self.builder.build().omitted_field_count,
+            0,
+        )
+
+    def test_projection_max_depth(self):
+        self.assertEqual(
+            self.builder.build().max_target_depth,
+            1,
+        )
+
+    def test_projection_get_fields(self):
+        result = self.builder.build()
+
+        self.assertEqual(
+            result.get_fields(),
+            result.root.fields,
+        )
+
+    def test_projection_get_assigned_fields(self):
+        result = self.builder.build()
+
+        self.assertEqual(
+            result.get_assigned_fields(),
+            result.root.fields,
+        )
+
+    def test_projection_get_constructed_objects(self):
+        self.assertEqual(
+            self.builder.build()
+                .get_constructed_objects(),
+            (),
+        )
+
+    def test_projection_output_type(self):
+        result = self.builder.build()
+
+        self.assertEqual(
+            result.output_type,
+            result.root.expression_type,
+        )
+
+    def test_projection_declared_target_type(self):
+        result = self.builder.build()
+
+        self.assertEqual(
+            result.declared_target_type,
+            result.root.declared_type,
+        )
+
+    def test_projection_unknown_field(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: result.get_field(
+                "#/properties/missing"
+            )
+        )
+
+    def test_projection_index_read_only(self):
+        result = self.builder.build()
+
+        with self.assertRaises(TypeError):
+            result.field_index["other"] = (
+                result.root.fields[0]
+            )
+
+    def test_projection_is_frozen(self):
+        result = self.builder.build()
+
+        with self.assertRaises(FrozenInstanceError):
+            result.omitted_fields = ()
+
+    def test_projection_invalid_compiled_plan(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                compiled_plan=None,
+            )
+        )
+
+    def test_projection_invalid_root(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: replace(result, root=None)
+        )
+
+    def test_projection_duplicate_omitted_fields(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                omitted_fields=(
+                    "#/properties/other",
+                    "#/properties/other",
+                ),
+            )
+        )
+
+    def test_projection_root_cannot_be_omitted(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                omitted_fields=("#",),
+            )
+        )
+
+    def test_projection_assigned_field_cannot_be_omitted(self):
+        result = self.builder.build()
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                omitted_fields=(
+                    self.result_pointer,
+                ),
+            )
+        )
+
+    # ==============================================
+    # 05 - NESTED TARGET CONSTRUCTION
+    # ==============================================
+
+    def test_nested_root_field_count(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.root_field_count,
+            2,
+        )
+
+    def test_nested_total_field_count(self):
+        result = self.build_nested()
+
+        self.assertEqual(result.field_count, 4)
+
+    def test_nested_assigned_field_count(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.assigned_field_count,
+            3,
+        )
+
+    def test_nested_constructed_object_count(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.constructed_object_count,
+            1,
+        )
+
+    def test_nested_target_depth(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.max_target_depth,
+            2,
+        )
+
+    def test_nested_root_schema_order(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            tuple(
+                item.name
+                for item in result.root.fields
+            ),
+            ("patientId", "name"),
+        )
+
+    def test_nested_child_schema_order(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertEqual(
+            tuple(
+                item.name
+                for item in name.children
+            ),
+            ("given", "family"),
+        )
+
+    def test_nested_object_is_constructed(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertTrue(name.is_constructed)
+        self.assertTrue(name.is_object)
+        self.assertFalse(name.is_assigned)
+        self.assertIsNone(name.node_id)
+
+    def test_nested_object_struct_expression(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertIsInstance(
+            name.expression,
+            ir.StructExpression,
+        )
+
+    def test_nested_struct_field_names(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertEqual(
+            tuple(
+                item.name
+                for item in name.expression.fields
+            ),
+            ("given", "family"),
+        )
+
+    def test_nested_struct_node_references(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertEqual(
+            ir.get_node_references(
+                name.expression
+            ),
+            ("given", "family"),
+        )
+
+    def test_nested_get_child(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertIs(
+            name.get_child("given"),
+            result.get_field(
+                "#/properties/name/properties/given"
+            ),
+        )
+
+    def test_nested_constructed_object_nonnullable(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assertFalse(
+            name.expression_type.nullable
+        )
+
+    def test_nested_projection_aliases(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            tuple(
+                item.name
+                for item in result.projection
+            ),
+            ("patientId", "name"),
+        )
+
+    def test_nested_projection_struct_alias(self):
+        result = self.build_nested()
+
+        expression = result.projection[1]
+
+        self.assertEqual(expression.name, "name")
+
+        self.assertIsInstance(
+            expression.value,
+            ir.StructExpression,
+        )
+
+    def test_nested_constructed_children_match_struct(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        for child, expression in zip(
+            name.children,
+            name.expression.fields,
+        ):
+            self.assertEqual(
+                child.expression,
+                expression.value,
+            )
+
+    def test_nested_constructed_objects_retrieval(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            tuple(
+                item.pointer
+                for item in (
+                    result.get_constructed_objects()
+                )
+            ),
+            ("#/properties/name",),
+        )
+
+    def test_nested_invalid_child_parent_rejected(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        patient = result.get_field(
+            "#/properties/patientId"
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                name,
+                children=(patient,),
+            )
+        )
+
+    def test_nested_duplicate_children_rejected(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                name,
+                children=(
+                    name.children[0],
+                    name.children[0],
+                ),
+            )
+        )
+
+    def test_nested_constructed_field_wrong_expression(self):
+        result = self.build_nested()
+
+        name = result.get_field(
+            "#/properties/name"
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                name,
+                expression=ir.node_reference(
+                    "other",
+                    name.expression_type,
+                ),
+            )
+        )
+
+    # ==============================================
+    # 06 - OPTIONAL AND REQUIRED FIELDS
+    # ==============================================
+
+    def test_optional_root_field_omitted(self):
+        result = self.build_nested()
+
+        self.assertIn(
+            "#/properties/address",
+            result.omitted_fields,
+        )
+
+        self.assertNotIn(
+            "#/properties/address",
+            result.field_index,
+        )
+
+    def test_optional_nested_field_omitted(self):
+        result = self.build_nested()
+
+        pointer = (
+            "#/properties/name/properties/middle"
+        )
+
+        self.assertIn(
+            pointer,
+            result.omitted_fields,
+        )
+
+        self.assertNotIn(
+            pointer,
+            result.field_index,
+        )
+
+    def test_optional_omitted_count(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.omitted_field_count,
+            2,
+        )
+
+    def test_optional_object_subtree_omitted(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {
+                    "type": "string"
+                },
+                "optionalObject": {
+                    "type": "object",
+                    "properties": {
+                        "requiredChild": {
+                            "type": "string"
+                        },
+                    },
+                    "required": [
+                        "requiredChild"
+                    ],
+                },
+            },
+            "required": ["result"],
+        }
+
+        result = self.build_nodes(
+            [self.direct("name")],
+            target_schema=schema,
+        )
+
+        self.assertEqual(
+            result.omitted_fields,
+            ("#/properties/optionalObject",),
+        )
+
+    def test_optional_mapped_field_included(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "optional": {"type": "string"},
+            },
+            "required": ["result"],
+        }
+
+        result = self.build_nodes([
+            self.direct(
+                "name",
+                node_id="required",
+            ),
+            self.direct(
+                "id",
+                node_id="optional",
+                target="#/properties/optional",
+            ),
+        ], target_schema=schema)
+
+        item = result.get_field(
+            "#/properties/optional"
+        )
+
+        self.assertFalse(item.required)
+        self.assertTrue(item.is_assigned)
+        self.assertEqual(result.omitted_fields, ())
+
+    def test_optional_mapped_field_present_in_output_type(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "optional": {"type": "string"},
+            },
+            "required": ["result"],
+        }
+
+        result = self.build_nodes([
+            self.direct(
+                "name",
+                node_id="required",
+            ),
+            self.direct(
+                "id",
+                node_id="optional",
+                target="#/properties/optional",
+            ),
+        ], target_schema=schema)
+
+        output_field = result.output_type.get_field(
+            "optional"
+        )
+
+        self.assertTrue(output_field.required)
+
+    def test_missing_required_root_rejected(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "missing": {"type": "string"},
+            },
+            "required": [
+                "result",
+                "missing",
+            ],
+        }
+
+        with self.assertRaises(CompilationError):
+            self.build_nodes(
+                [self.direct("name")],
+                target_schema=schema,
+            )
+
+    def test_populated_optional_object_requires_children(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "details": {
+                    "type": "object",
+                    "properties": {
+                        "city": {"type": "string"},
+                        "country": {"type": "string"},
+                    },
+                    "required": [
+                        "city",
+                        "country",
+                    ],
+                },
+            },
+            "required": ["result"],
+        }
+
+        nodes = [
+            self.direct(
+                "name",
+                node_id="result",
+            ),
+            self.direct(
+                "id",
+                node_id="city",
+                target=(
+                    "#/properties/details/properties/city"
+                ),
+            ),
+        ]
+
+        with self.assertRaises(CompilationError):
+            self.build_nodes(
+                nodes,
+                target_schema=schema,
+            )
+
+    # ==============================================
+    # 07 - SCALAR TYPE ALIGNMENT
+    # ==============================================
+
+    def test_identical_scalar_type_no_cast(self):
+        result = self.builder.build()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.NodeReferenceExpression,
+        )
+
+    def test_integer_to_long_widening(self):
+        result = self.build_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(42)]},
+            )
+        ], target_schema=self.target_of({
+            "type": "integer"
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            item.expression_type.name,
+            "long",
+        )
+
+        self.assertEqual(
+            item.expression.value.data_type.name,
+            "integer",
+        )
+
+    def test_integer_to_double_widening(self):
+        result = self.build_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(42)]},
+            )
+        ], target_schema=self.target_of({
+            "type": "number"
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            item.expression_type.name,
+            "double",
+        )
+
+    def test_widening_cast_preserves_reference(self):
+        result = self.build_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(42)]},
+            )
+        ], target_schema=self.target_of({
+            "type": "integer"
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            ir.get_node_references(
+                item.expression
+            ),
+            ("n1",),
+        )
+
+    def test_nullable_source_not_falsely_nonnullable(self):
+        result = self.build_nodes([
+            self.direct("nickname")
+        ])
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertFalse(
+            item.declared_type.nullable
+        )
+
+        self.assertTrue(
+            item.expression_type.nullable
+        )
+
+    def test_nullable_target_accepted(self):
+        result = self.build_nodes([
+            self.direct("nickname")
+        ], target_schema=self.target_of({
+            "type": ["string", "null"]
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(item.nullable)
+        self.assertTrue(
+            item.expression_type.nullable
+        )
+
+    def test_explicit_null_cast_to_nullable_target(self):
+        result = self.build_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(None)]},
+            )
+        ], target_schema=self.target_of({
+            "type": ["string", "null"]
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            item.expression_type.name,
+            "string",
+        )
+
+        self.assertTrue(
+            item.expression_type.nullable
+        )
+
+    def test_explicit_null_nonnullable_rejected(self):
+        with self.assertRaises(CompilationError):
+            self.build_nodes([
+                self.node(
+                    "basic.direct",
+                    {"value": [self.literal(None)]},
+                )
+            ])
+
+    def test_incompatible_scalar_rejected(self):
+        with self.assertRaises(CompilationError):
+            self.build_nodes([
+                self.direct("active")
+            ])
+
+    # ==============================================
+    # 08 - WHOLE OBJECT ASSIGNMENTS
+    # ==============================================
+
+    def test_whole_object_assignment(self):
+        result = self.build_whole_object()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(
+            item.is_whole_object_assignment
+        )
+
+        self.assertTrue(item.is_assigned)
+        self.assertTrue(item.is_object)
+
+    def test_whole_object_assignment_count(self):
+        result = self.build_whole_object()
+
+        self.assertEqual(
+            result.whole_object_assignment_count,
+            1,
+        )
+
+    def test_whole_object_not_reconstructed(self):
+        result = self.build_whole_object()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.NodeReferenceExpression,
+        )
+
+        self.assertEqual(item.children, ())
+
+    def test_whole_object_not_counted_as_constructed(self):
+        result = self.build_whole_object()
+
+        self.assertEqual(
+            result.constructed_object_count,
+            0,
+        )
+
+    def test_whole_object_nested_type_preserved(self):
+        result = self.build_whole_object()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            tuple(
+                field.name
+                for field in item.expression_type.fields
+            ),
+            ("city", "country"),
+        )
+
+    def test_whole_object_recursive_check(self):
+        result = self.build_whole_object()
+
+        self.assertIn(
+            "target_recursive_type",
+            self.check_kinds(
+                result,
+                self.result_pointer,
+            ),
+        )
+
+    def test_whole_object_and_descendant_overlap_rejected(self):
+        context = self.make_whole_object_context()
+
+        nodes = list(
+            context.mapping_config.nodes
+        )
+
+        nodes.append(
+            self.direct(
+                "name",
+                node_id="overlap",
+                target=(
+                    "#/properties/result/properties/city"
+                ),
+            )
+        )
+
+        with self.assertRaises(CompilationError):
+            self.build_nodes(
+                nodes,
+                target_schema=context.target_schema,
+            )
+
+    def test_assigned_object_cannot_have_children(self):
+        result = self.build_whole_object()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        nested = self.build_nested()
+
+        child = nested.get_field(
+            "#/properties/name/properties/given"
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                item,
+                children=(child,),
+            )
+        )
+
+    # ==============================================
+    # 09 - ARRAYS AND MAPS
+    # ==============================================
+
+    def test_array_assignment(self):
+        result = self.build_nodes([
+            self.direct("tags")
+        ], target_schema=self.target_of({
+            "type": "array",
+            "items": {"type": "string"},
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(item.is_array)
+        self.assertTrue(item.is_assigned)
+        self.assertEqual(item.children, ())
+
+    def test_array_element_type_preserved(self):
+        result = self.build_nodes([
+            self.direct("scores")
+        ], target_schema=self.target_of({
+            "type": "array",
+            "items": {"type": "integer"},
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.expression_type.element_type.name,
+            "long",
+        )
+
+    def test_array_recursive_check(self):
+        result = self.build_nodes([
+            self.direct("tags")
+        ], target_schema=self.target_of({
+            "type": "array",
+            "items": {"type": "string"},
+        }))
+
+        self.assertIn(
+            "target_recursive_type",
+            self.check_kinds(result),
+        )
+
+    def test_nested_array_preserved(self):
+        result = self.build_nodes([
+            self.direct("matrix")
+        ], target_schema=self.target_of({
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {"type": "integer"},
+            },
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.expression_type.element_type.name,
+            "array",
+        )
+
+        self.assertEqual(
+            item.expression_type
+                .element_type
+                .element_type.name,
+            "long",
+        )
+
+    def test_map_assignment(self):
+        result = self.build_nodes([
+            self.direct("attributes")
+        ], target_schema=self.target_of({
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            },
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertTrue(item.is_map)
+        self.assertTrue(item.is_assigned)
+        self.assertFalse(item.is_object)
+
+    def test_map_value_type_preserved(self):
+        result = self.build_nodes([
+            self.direct("attributes")
+        ], target_schema=self.target_of({
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            },
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.expression_type.value_type.name,
+            "string",
+        )
+
+    def test_map_recursive_check(self):
+        result = self.build_nodes([
+            self.direct("attributes")
+        ], target_schema=self.target_of({
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            },
+        }))
+
+        self.assertIn(
+            "target_recursive_type",
+            self.check_kinds(result),
+        )
+
+    def test_array_incompatible_element_type_rejected(self):
+        with self.assertRaises(CompilationError):
+            self.build_nodes([
+                self.direct("tags")
+            ], target_schema=self.target_of({
+                "type": "array",
+                "items": {"type": "integer"},
+            }))
+
+    def test_implicit_complex_widening_rejected(self):
+        # Stage 1 permits compatible element widening.
+        # Stage 3 deliberately rejects implicit
+        # rewriting of complex expressions.
+
+        source_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="integer"
+            ),
+        )
+
+        target_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="long"
+            ),
+        )
+
+        expression = ir.node_reference(
+            "array_node",
+            source_type,
+        )
+
+        self.assert_target_error(
+            lambda: self.builder._align_expression(
+                expression=expression,
+                target_type=target_type,
+                pointer=self.result_pointer,
+            )
+        )
+
+    # ==============================================
+    # 10 - TARGET RUNTIME OBLIGATIONS
+    # ==============================================
+
+    def test_nonnullable_target_always_checked(self):
+        result = self.builder.build()
+
+        self.assertIn(
+            "target_non_null",
+            self.check_kinds(result),
+        )
+
+    def test_statically_nonnullable_source_still_checked(self):
+        result = self.builder.build()
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertFalse(
+            item.expression_type.nullable
+        )
+
+        checks = result.get_target_runtime_checks(
+            self.result_pointer
+        )
+
+        check = next(
+            item
+            for item in checks
+            if item.kind == "target_non_null"
+        )
+
+        self.assertTrue(
+            check.details[
+                "check_even_if_statically_nonnullable"
+            ]
+        )
+
+    def test_nullable_target_no_nonnull_check(self):
+        result = self.build_nodes([
+            self.direct("nickname")
+        ], target_schema=self.target_of({
+            "type": ["string", "null"]
+        }))
+
+        self.assertNotIn(
+            "target_non_null",
+            self.check_kinds(result),
+        )
+
+    def test_optional_mapped_nonnullable_field_checked(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "optional": {"type": "string"},
+            },
+            "required": ["result"],
+        }
+
+        result = self.build_nodes([
+            self.direct(
+                "name",
+                node_id="required",
+            ),
+            self.direct(
+                "nickname",
+                node_id="optional",
+                target="#/properties/optional",
+            ),
+        ], target_schema=schema)
+
+        self.assertIn(
+            "target_non_null",
+            self.check_kinds(
+                result,
+                "#/properties/optional",
+            ),
+        )
+
+    def test_target_runtime_check_node_id(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        self.assertEqual(check.node_id, "n1")
+
+    def test_target_runtime_check_pointer(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        self.assertEqual(
+            check.field_pointer,
+            self.result_pointer,
+        )
+
+    def test_target_runtime_check_path(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        self.assertEqual(
+            check.path,
+            ("result",),
+        )
+
+    def test_target_runtime_check_type(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        self.assertEqual(
+            check.data_type.name,
+            "string",
+        )
+
+    def test_target_runtime_check_details_immutable(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        with self.assertRaises(TypeError):
+            check.details["required"] = False
+
+    def test_target_runtime_check_is_frozen(self):
+        result = self.builder.build()
+
+        check = result.target_runtime_checks[0]
+
+        with self.assertRaises(FrozenInstanceError):
+            check.kind = "other"
+
+    def test_target_runtime_check_invalid_kind(self):
+        self.assert_target_error(
+            lambda: TargetRuntimeCheck(
+                kind="",
+                field_pointer=self.result_pointer,
+                data_type=LogicalType(
+                    name="string"
+                ),
+            )
+        )
+
+    def test_target_runtime_check_invalid_details(self):
+        self.assert_target_error(
+            lambda: TargetRuntimeCheck(
+                kind="custom",
+                field_pointer=self.result_pointer,
+                data_type=LogicalType(
+                    name="string"
+                ),
+                details=[],
+            )
+        )
+
+    def test_target_runtime_check_invalid_node_id(self):
+        self.assert_target_error(
+            lambda: TargetRuntimeCheck(
+                kind="custom",
+                field_pointer=self.result_pointer,
+                data_type=LogicalType(
+                    name="string"
+                ),
+                node_id="",
+            )
+        )
+
+    def test_double_target_finite_number_check(self):
+        result = self.build_nodes([
+            self.direct("amount")
+        ], target_schema=self.target_of({
+            "type": ["number", "null"]
+        }))
+
+        self.assertIn(
+            "target_finite_number",
+            self.check_kinds(result),
+        )
+
+    def test_integer_target_no_finite_number_check(self):
+        result = self.build_nodes([
+            self.direct("age")
+        ], target_schema=self.target_of({
+            "type": "integer"
+        }))
+
+        self.assertNotIn(
+            "target_finite_number",
+            self.check_kinds(result),
+        )
+
+    def test_recursive_check_details(self):
+        result = self.build_whole_object()
+
+        check = next(
+            item
+            for item in result.target_runtime_checks
+            if item.kind == "target_recursive_type"
+        )
+
+        self.assertTrue(
+            check.details[
+                "validate_nested_nullability"
+            ]
+        )
+
+        self.assertTrue(
+            check.details[
+                "validate_required_object_fields"
+            ]
+        )
+
+        self.assertTrue(
+            check.details["skip_null_container"]
+        )
+
+    def test_nested_leaf_nonnull_checks(self):
+        result = self.build_nested()
+
+        pointers = {
+            check.field_pointer
+            for check in result.target_runtime_checks
+            if check.kind == "target_non_null"
+        }
+
+        self.assertEqual(
+            pointers,
+            {
+                "#/properties/patientId",
+                "#/properties/name/properties/given",
+                "#/properties/name/properties/family",
+            },
+        )
+
+    def test_constructed_struct_no_redundant_null_check(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.get_target_runtime_checks(
+                "#/properties/name"
+            ),
+            (),
+        )
+
+    def test_omitted_field_has_no_runtime_check(self):
+        result = self.build_nested()
+
+        pointers = {
+            check.field_pointer
+            for check in result.target_runtime_checks
+        }
+
+        self.assertNotIn(
+            "#/properties/address",
+            pointers,
+        )
+
+    def test_transformation_runtime_checks_preserved(self):
+        result = self.build_nodes([
+            self.direct("nickname")
+        ])
+
+        self.assertEqual(
+            result.transformation_runtime_checks,
+            result.compiled_plan.runtime_checks,
+        )
+
+    def test_semantic_and_target_checks_combined(self):
+        result = self.build_nodes([
+            self.direct("nickname")
+        ])
+
+        transformation_kinds = {
+            check.kind
+            for check in (
+                result.transformation_runtime_checks
+            )
+        }
+
+        self.assertIn(
+            "target_nullability",
+            transformation_kinds,
+        )
+
+        self.assertIn(
+            "target_non_null",
+            self.check_kinds(result),
+        )
+
+    def test_runtime_check_count_consistent(self):
+        result = self.build_nested()
+
+        self.assertEqual(
+            result.runtime_check_count,
+            result.target_runtime_check_count
+            + result.transformation_runtime_check_count,
+        )
+
+    def test_unknown_runtime_check_field_rejected(self):
+        result = self.builder.build()
+
+        check = TargetRuntimeCheck(
+            kind="custom",
+            field_pointer="#/properties/missing",
+            data_type=LogicalType(name="string"),
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                target_runtime_checks=(check,),
+            )
+        )
+
+    def test_runtime_check_wrong_node_rejected(self):
+        result = self.builder.build()
+
+        check = TargetRuntimeCheck(
+            kind="custom",
+            field_pointer=self.result_pointer,
+            data_type=LogicalType(name="string"),
+            node_id="wrong_node",
+        )
+
+        self.assert_target_error(
+            lambda: replace(
+                result,
+                target_runtime_checks=(check,),
+            )
+        )
+
+    # ==============================================
+    # 11 - JSON SCHEMA CONSTRAINT BOUNDARY
+    # ==============================================
+
+    def test_unsupported_string_constraints(self):
+        constraints = {
+            "minLength": 1,
+            "maxLength": 100,
+            "pattern": "^[A-Z]+$",
+            "enum": ["ACTIVE", "INACTIVE"],
+            "const": "ACTIVE",
+        }
+
+        for keyword, value in constraints.items():
+            with self.subTest(keyword=keyword):
+                schema = self.target_of({
+                    "type": "string",
+                    keyword: value,
+                })
+
+                self.assert_target_error(
+                    lambda: self.build_nodes(
+                        [self.direct("name")],
+                        target_schema=schema,
+                    ),
+                    pointer=self.result_pointer,
+                )
+
+    def test_unsupported_numeric_constraints(self):
+        constraints = {
+            "minimum": 0,
+            "maximum": 100,
+            "exclusiveMinimum": 0,
+            "exclusiveMaximum": 100,
+            "multipleOf": 2,
+        }
+
+        for keyword, value in constraints.items():
+            with self.subTest(keyword=keyword):
+                schema = self.target_of({
+                    "type": "integer",
+                    keyword: value,
+                })
+
+                self.assert_target_error(
+                    lambda: self.build_nodes(
+                        [self.direct("age")],
+                        target_schema=schema,
+                    ),
+                    pointer=self.result_pointer,
+                )
+
+    def test_unsupported_array_constraints(self):
+        constraints = {
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": True,
+            "contains": {
+                "type": "string"
+            },
+        }
+
+        for keyword, value in constraints.items():
+            with self.subTest(keyword=keyword):
+                schema = self.target_of({
+                    "type": "array",
+                    "items": {"type": "string"},
+                    keyword: value,
+                })
+
+                self.assert_target_error(
+                    lambda: self.build_nodes(
+                        [self.direct("tags")],
+                        target_schema=schema,
+                    ),
+                    pointer=self.result_pointer,
+                )
+
+    def test_unsupported_root_object_constraint(self):
+        schema = self.target_of({
+            "type": "string"
+        })
+
+        schema["minProperties"] = 1
+
+        self.assert_target_error(
+            lambda: self.build_nodes(
+                [self.direct("name")],
+                target_schema=schema,
+            ),
+            pointer="#",
+        )
+
+    def test_unsupported_array_item_constraint(self):
+        schema = self.target_of({
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 50,
+            },
+        })
+
+        self.assert_target_error(
+            lambda: self.build_nodes(
+                [self.direct("tags")],
+                target_schema=schema,
+            )
+        )
+
+    def test_unsupported_map_value_constraint(self):
+        schema = self.target_of({
+            "type": "object",
+            "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+            },
+        })
+
+        self.assert_target_error(
+            lambda: self.build_nodes(
+                [self.direct("attributes")],
+                target_schema=schema,
+            )
+        )
+
+    def test_unsupported_format_rejected(self):
+        schema = self.target_of({
+            "type": "string",
+            "format": "email",
+        })
+
+        self.assert_target_error(
+            lambda: self.build_nodes(
+                [self.direct("name")],
+                target_schema=schema,
+            )
+        )
+
+    def test_date_format_supported(self):
+        result = self.build_nodes([
+            self.node(
+                "datetime.parse_date",
+                {"value": [self.source("date_text")]},
+                {"format": "yyyy-MM-dd"},
+            )
+        ], target_schema=self.target_of({
+            "type": "string",
+            "format": "date",
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.declared_type.name,
+            "date",
+        )
+
+    def test_timestamp_format_supported(self):
+        result = self.build_nodes([
+            self.node(
+                "datetime.current_timestamp",
+                {},
+            )
+        ], target_schema=self.target_of({
+            "type": "string",
+            "format": "date-time",
+        }))
+
+        item = result.get_field(
+            self.result_pointer
+        )
+
+        self.assertEqual(
+            item.declared_type.name,
+            "timestamp",
+        )
+
+    def test_annotation_keywords_allowed(self):
+        schema = self.target_of({
+            "type": "string",
+            "title": "Patient name",
+            "description": "Normalized name",
+            "examples": ["John Smith"],
+            "default": "Unknown",
+        })
+
+        result = self.build_nodes(
+            [self.direct("name")],
+            target_schema=schema,
+        )
+
+        self.assertEqual(
+            result.assigned_field_count,
+            1,
+        )
+
+    # ==============================================
+    # 12 - MULTILEVEL TARGET STRUCTURES
+    # ==============================================
+
+    def test_three_level_nested_object(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "patient": {
+                    "type": "object",
+                    "properties": {
+                        "identity": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": "string"
+                                }
+                            },
+                            "required": ["name"],
+                        }
+                    },
+                    "required": ["identity"],
+                }
+            },
+            "required": ["patient"],
+        }
+
+        pointer = (
+            "#/properties/patient"
+            "/properties/identity"
+            "/properties/name"
+        )
+
+        result = self.build_nodes([
+            self.direct(
+                "name",
+                target=pointer,
+            )
+        ], target_schema=schema)
+
+        self.assertEqual(
+            result.max_target_depth,
+            3,
+        )
+
+        self.assertEqual(
+            result.constructed_object_count,
+            2,
+        )
+
+        self.assertEqual(
+            result.assigned_field_count,
+            1,
+        )
+
+        self.assertEqual(
+            result.field_count,
+            3,
+        )
+
+    def test_special_target_property_names(self):
+        names = [
+            "patient.name",
+            "patient/name",
+            "patient~name",
+            "patient name",
+            "patient`name",
+        ]
+
+        schema = {
+            "type": "object",
+            "properties": {
+                name: {"type": "string"}
+                for name in names
+            },
+            "required": names,
+        }
+
+        nodes = [
+            self.direct(
+                "name",
+                node_id=f"node_{index}",
+                target=path_to_pointer((name,)),
+            )
+            for index, name in enumerate(names)
+        ]
+
+        result = self.build_nodes(
+            nodes,
+            target_schema=schema,
+        )
+
+        self.assertEqual(
+            tuple(
+                expression.name
+                for expression in result.projection
+            ),
+            tuple(names),
+        )
+
+        for name in names:
+            with self.subTest(name=name):
+                item = result.get_field(
+                    path_to_pointer((name,))
+                )
+
+                self.assertEqual(
+                    item.path,
+                    (name,),
+                )
+
+    # ==============================================
+    # 13 - EXPRESSION GRAPH INTEGRATION
+    # ==============================================
+
+    def test_chain_projection_references_final_node(self):
+        context = self.fixture.make_chain_context()
+
+        result = build_target(context)
+
+        self.assertEqual(
+            result.compiled_plan.node_count,
+            3,
+        )
+
+        self.assertEqual(
+            result.assigned_field_count,
+            1,
+        )
+
+        self.assertEqual(
+            ir.get_node_references(
+                result.projection[0]
+            ),
+            ("final",),
+        )
+
+    def test_shared_graph_projection(self):
+        context = self.fixture.make_shared_context()
+
+        result = build_target(context)
+
+        self.assertEqual(
+            result.compiled_plan.shared_node_count,
+            1,
+        )
+
+        self.assertEqual(
+            result.assigned_field_count,
+            3,
+        )
+
+        self.assertEqual(
+            tuple(
+                expression.name
+                for expression in result.projection
+            ),
+            (
+                "upperName",
+                "lowerName",
+                "nameLength",
+            ),
+        )
+
+    def test_target_projection_does_not_inline_handlers(self):
+        context = self.fixture.make_chain_context()
+
+        result = build_target(context)
+
+        functions = [
+            expression
+            for expression in ir.walk_expression(
+                result.projection[0]
+            )
+            if isinstance(
+                expression,
+                ir.FunctionExpression,
+            )
+        ]
+
+        self.assertEqual(functions, [])
+
+    def test_projection_preserves_compiled_assignments(self):
+        result = self.build_nested()
+
+        assignments = {
+            item.pointer: item.node_id
+            for item in result.get_assigned_fields()
+        }
+
+        self.assertEqual(
+            assignments,
+            dict(
+                result.compiled_plan
+                .target_assignments
+            ),
+        )
+
+    # ==============================================
+    # 14 - SERIALIZATION AND DETERMINISM
+    # ==============================================
+
+    def test_target_field_serializable(self):
+        result = self.builder.build()
+
+        json.dumps(
+            result.root.fields[0].to_dict(),
+            allow_nan=False,
+        )
+
+    def test_target_object_serializable(self):
+        result = self.build_nested()
+
+        json.dumps(
+            result.root.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_target_runtime_check_serializable(self):
+        result = self.builder.build()
+
+        json.dumps(
+            result.target_runtime_checks[0].to_dict(),
+            allow_nan=False,
+        )
+
+    def test_projection_serializable(self):
+        result = self.builder.build()
+
+        json.dumps(
+            result.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_nested_projection_serializable(self):
+        result = self.build_nested()
+
+        json.dumps(
+            result.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_whole_object_projection_serializable(self):
+        result = self.build_whole_object()
+
+        json.dumps(
+            result.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_projection_deterministic(self):
+        first = self.builder.build()
+        second = self.builder.build()
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_nested_projection_deterministic(self):
+        context = self.make_nested_context()
+
+        first = build_target(context)
+        second = build_target(context)
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_serialization_snapshot_independent(self):
+        result = self.build_nested()
+
+        data = result.to_dict()
+
+        data["root"]["fields"].clear()
+        data["omitted_fields"].clear()
+        data["projection"].clear()
+
+        self.assertEqual(
+            result.root_field_count,
+            2,
+        )
+
+        self.assertEqual(
+            result.omitted_field_count,
+            2,
+        )
+
+    def test_serialized_counts_consistent(self):
+        result = self.build_nested()
+
+        data = result.to_dict()
+
+        self.assertEqual(
+            data["field_count"],
+            result.field_count,
+        )
+
+        self.assertEqual(
+            data["assigned_field_count"],
+            result.assigned_field_count,
+        )
+
+        self.assertEqual(
+            data["runtime_check_count"],
+            result.runtime_check_count,
+        )
+
+        self.assertEqual(
+            len(data["projection"]),
+            result.root_field_count,
+        )
+
+
 if __name__ == "__main__":
 
     unittest.main(verbosity=2)
