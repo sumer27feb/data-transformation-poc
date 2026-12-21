@@ -23550,6 +23550,3936 @@ class TestTargetBuilder(unittest.TestCase):
         )
 
 
+class TestExpressionRenderer(unittest.TestCase):
+
+    def setUp(self):
+        from app.compiler import expressions as ir
+
+        from app.compiler.expression_renderer import (
+            ExpressionRenderer,
+            quote_identifier,
+            quote_path,
+            sql_string,
+            render_sql_type,
+            render_native_value,
+            render_typed_literal,
+            render_expression,
+            render_sql_expression,
+        )
+
+        from app.compiler.type_system import TypeSystem
+
+        self.ir = ir
+
+        self.types = TypeSystem(
+            load_registry("data_type_registry.json")
+        )
+
+        self.renderer = ExpressionRenderer({
+            "n1": "__mapping_node_0001",
+            "n2": "__mapping_node_0002",
+        })
+
+        self.Renderer = ExpressionRenderer
+
+        self.quote_identifier = quote_identifier
+        self.quote_path = quote_path
+        self.sql_string = sql_string
+        self.render_type = render_sql_type
+        self.render_native = render_native_value
+        self.render_literal = render_typed_literal
+        self.render_expression = render_expression
+        self.render_sql_expression = render_sql_expression
+
+        self.string = self.types.primitive("string")
+        self.integer = self.types.primitive("integer")
+        self.long = self.types.primitive("long")
+        self.double = self.types.primitive("double")
+        self.boolean = self.types.primitive("boolean")
+        self.date = self.types.primitive("date")
+        self.timestamp = self.types.primitive("timestamp")
+
+        self.nullable_string = (
+            self.string.with_nullable(True)
+        )
+
+        self.name = ir.column(
+            ("identity", "firstName"),
+            self.string,
+        )
+
+        self.age = ir.column(
+            ("age",),
+            self.long,
+        )
+
+    def sql(self, expression):
+        return self.renderer.render_sql(expression)
+
+    def assert_renderer_error(self, callback):
+        from app.compiler.context import CompilationError
+
+        with self.assertRaises(CompilationError) as caught:
+            callback()
+
+        self.assertEqual(
+            caught.exception.stage,
+            "expression_rendering",
+        )
+
+    # ==============================================
+    # IDENTIFIER ENCODING
+    # ==============================================
+
+    def test_simple_identifier(self):
+        self.assertEqual(
+            self.quote_identifier("patientId"),
+            "`patientId`",
+        )
+
+    def test_identifier_with_dot(self):
+        self.assertEqual(
+            self.quote_identifier("first.name"),
+            "`first.name`",
+        )
+
+    def test_identifier_with_space(self):
+        self.assertEqual(
+            self.quote_identifier("first name"),
+            "`first name`",
+        )
+
+    def test_identifier_with_backtick(self):
+        self.assertEqual(
+            self.quote_identifier("a`b"),
+            "`a``b`",
+        )
+
+    def test_reserved_identifier(self):
+        self.assertEqual(
+            self.quote_identifier("select"),
+            "`select`",
+        )
+
+    def test_unicode_identifier(self):
+        self.assertEqual(
+            self.quote_identifier("नाम"),
+            "`नाम`",
+        )
+
+    def test_invalid_identifier(self):
+        self.assert_renderer_error(
+            lambda: self.quote_identifier(123)
+        )
+
+    def test_nested_path(self):
+        self.assertEqual(
+            self.quote_path(("identity", "firstName")),
+            "`identity`.`firstName`",
+        )
+
+    def test_literal_dot_in_path(self):
+        self.assertEqual(
+            self.quote_path(("a.b", "c")),
+            "`a.b`.`c`",
+        )
+
+    def test_empty_path(self):
+        self.assert_renderer_error(
+            lambda: self.quote_path(())
+        )
+
+    # ==============================================
+    # SQL STRING ENCODING
+    # ==============================================
+
+    def test_plain_string(self):
+        self.assertEqual(
+            self.sql_string("hello"),
+            "'hello'",
+        )
+
+    def test_empty_string(self):
+        self.assertEqual(
+            self.sql_string(""),
+            "''",
+        )
+
+    def test_sensitive_strings(self):
+        values = [
+            "O'Brien",
+            "a\\b",
+            "${variable}",
+            "line\nbreak",
+            "tab\tvalue",
+            "नमस्ते",
+            "😀",
+            "'; DROP TABLE patients; --",
+            "\x00",
+        ]
+
+        for value in values:
+            with self.subTest(value=value):
+                expected = (
+                    "decode(unhex('"
+                    + value.encode("utf-8").hex()
+                    + "'), 'UTF-8')"
+                )
+
+                self.assertEqual(
+                    self.sql_string(value),
+                    expected,
+                )
+
+    def test_invalid_sql_string(self):
+        self.assert_renderer_error(
+            lambda: self.sql_string(None)
+        )
+
+    def test_invalid_unicode_surrogate(self):
+        self.assert_renderer_error(
+            lambda: self.sql_string("\ud800")
+        )
+
+    # ==============================================
+    # SQL TYPE RENDERING
+    # ==============================================
+
+    def test_primitive_types(self):
+        cases = {
+            "string": "STRING",
+            "integer": "INT",
+            "long": "BIGINT",
+            "float": "FLOAT",
+            "double": "DOUBLE",
+            "boolean": "BOOLEAN",
+            "date": "DATE",
+            "timestamp": "TIMESTAMP",
+            "null": "VOID",
+        }
+
+        for logical, expected in cases.items():
+            with self.subTest(logical=logical):
+                data_type = self.types.primitive(
+                    logical,
+                    nullable=(logical == "null"),
+                )
+
+                self.assertEqual(
+                    self.render_type(data_type),
+                    expected,
+                )
+
+    def test_nullable_type_same_ddl(self):
+        self.assertEqual(
+            self.render_type(self.nullable_string),
+            "STRING",
+        )
+
+    def test_decimal_type(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="decimal",
+            precision=18,
+            scale=4,
+        )
+
+        self.assertEqual(
+            self.render_type(data_type),
+            "DECIMAL(18, 4)",
+        )
+
+    def test_array_type(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        self.assertEqual(
+            self.render_type(data_type),
+            "ARRAY<STRING>",
+        )
+
+    def test_nested_array_type(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="array",
+                element_type=self.long,
+            ),
+        )
+
+        self.assertEqual(
+            self.render_type(data_type),
+            "ARRAY<ARRAY<BIGINT>>",
+        )
+
+    def test_map_type(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=self.long,
+        )
+
+        self.assertEqual(
+            self.render_type(data_type),
+            "MAP<STRING, BIGINT>",
+        )
+
+    def test_struct_type(self):
+        from app.compiler.type_system import (
+            LogicalType,
+            FieldType,
+        )
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType("name", self.string),
+                FieldType("age", self.long),
+            ),
+        )
+
+        self.assertEqual(
+            self.render_type(data_type),
+            "STRUCT<`name`: STRING, `age`: BIGINT>",
+        )
+
+    # ==============================================
+    # NATIVE ARGUMENTS
+    # ==============================================
+
+    def test_native_scalar_values(self):
+        from decimal import Decimal
+
+        cases = [
+            (None, "NULL"),
+            (True, "TRUE"),
+            (False, "FALSE"),
+            (42, "42"),
+            (-42, "-42"),
+            (1.25, "1.25"),
+            (Decimal("12.340"), "12.340"),
+            ("hello", "'hello'"),
+        ]
+
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.render_native(value),
+                    expected,
+                )
+
+    def test_native_array(self):
+        self.assertEqual(
+            self.render_native([1, 2, 3]),
+            "array(1, 2, 3)",
+        )
+
+    def test_native_map(self):
+        self.assertEqual(
+            self.render_native({"mode": "FAILFAST"}),
+            "map('mode', 'FAILFAST')",
+        )
+
+    def test_native_nested_values(self):
+        self.assertEqual(
+            self.render_native({"values": [1, 2]}),
+            "map('values', array(1, 2))",
+        )
+
+    def test_native_non_finite_numbers(self):
+        from decimal import Decimal
+
+        for value in (
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            Decimal("NaN"),
+            Decimal("Infinity"),
+        ):
+            with self.subTest(value=value):
+                self.assert_renderer_error(
+                    lambda: self.render_native(value)
+                )
+
+    def test_unsupported_native_argument(self):
+        self.assert_renderer_error(
+            lambda: self.render_native(object())
+        )
+
+    # ==============================================
+    # TYPED LITERALS
+    # ==============================================
+
+    def test_string_literal(self):
+        expression = self.ir.literal(
+            "hello",
+            self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "'hello'",
+        )
+
+    def test_integer_literal(self):
+        expression = self.ir.literal(
+            42,
+            self.integer,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST('42' AS INT)",
+        )
+
+    def test_long_boundary_literals(self):
+        for value in (
+            -9223372036854775808,
+            9223372036854775807,
+        ):
+            with self.subTest(value=value):
+                expression = self.ir.literal(
+                    value,
+                    self.long,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"CAST('{value}' AS BIGINT)",
+                )
+
+    def test_double_literal(self):
+        expression = self.ir.literal(
+            1.25,
+            self.double,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST('1.25' AS DOUBLE)",
+        )
+
+    def test_boolean_literals(self):
+        for value, expected in (
+            (True, "TRUE"),
+            (False, "FALSE"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.sql(
+                        self.ir.literal(
+                            value,
+                            self.boolean,
+                        )
+                    ),
+                    expected,
+                )
+
+    def test_typed_null(self):
+        expression = self.ir.literal(
+            None,
+            self.nullable_string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(NULL AS STRING)",
+        )
+
+    def test_decimal_literal(self):
+        from decimal import Decimal
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="decimal",
+            precision=18,
+            scale=4,
+        )
+
+        expression = self.ir.literal(
+            Decimal("123.4567"),
+            data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST('123.4567' AS DECIMAL(18, 4))",
+        )
+
+    def test_array_literal(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="array",
+            element_type=self.integer,
+        )
+
+        expression = self.ir.literal(
+            [1, 2],
+            data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(array(CAST('1' AS INT), "
+            "CAST('2' AS INT)) AS ARRAY<INT>)",
+        )
+
+    def test_empty_array_literal(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        expression = self.ir.literal(
+            [],
+            data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(array() AS ARRAY<STRING>)",
+        )
+
+    def test_struct_literal(self):
+        from app.compiler.type_system import (
+            LogicalType,
+            FieldType,
+        )
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType("name", self.string),
+                FieldType("age", self.long),
+            ),
+        )
+
+        expression = self.ir.literal(
+            {"age": 25, "name": "Alice"},
+            data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "named_struct('name', 'Alice', "
+            "'age', CAST('25' AS BIGINT))",
+        )
+
+    def test_map_literal(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=self.string,
+        )
+
+        expression = self.ir.literal(
+            {"country": "India"},
+            data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(map('country', 'India') "
+            "AS MAP<STRING, STRING>)",
+        )
+
+    # ==============================================
+    # SOURCE AND NODE REFERENCES
+    # ==============================================
+
+    def test_source_column(self):
+        self.assertEqual(
+            self.sql(self.name),
+            "`identity`.`firstName`",
+        )
+
+    def test_node_reference(self):
+        expression = self.ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "`__mapping_node_0001`",
+        )
+
+    def test_unresolved_node_reference(self):
+        expression = self.ir.node_reference(
+            "missing",
+            self.string,
+        )
+
+        self.assert_renderer_error(
+            lambda: self.sql(expression)
+        )
+
+    def test_duplicate_temporary_columns(self):
+        self.assert_renderer_error(
+            lambda: self.Renderer({
+                "n1": "temp",
+                "n2": "temp",
+            })
+        )
+
+    def test_invalid_node_column_mapping(self):
+        for mapping in (
+            [],
+            {"": "temp"},
+            {"n1": ""},
+            {1: "temp"},
+            {"n1": 123},
+        ):
+            with self.subTest(mapping=mapping):
+                self.assert_renderer_error(
+                    lambda: self.Renderer(mapping)
+                )
+
+    def test_node_mapping_snapshot(self):
+        mapping = {"n1": "temp1"}
+
+        renderer = self.Renderer(mapping)
+
+        mapping["n1"] = "changed"
+
+        self.assertEqual(
+            renderer.node_columns["n1"],
+            "temp1",
+        )
+
+    def test_node_mapping_immutable(self):
+        with self.assertRaises(TypeError):
+            self.renderer.node_columns["n3"] = "temp"
+
+    # ==============================================
+    # NATIVE FUNCTION EXPRESSIONS
+    # ==============================================
+
+    def test_upper_function(self):
+        expression = self.ir.function(
+            "upper",
+            self.name,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "upper(`identity`.`firstName`)",
+        )
+
+    def test_concat_function(self):
+        expression = self.ir.function(
+            "concat_ws",
+            self.ir.native(" "),
+            self.name,
+            self.ir.literal("Smith", self.string),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "concat_ws(' ', "
+            "`identity`.`firstName`, 'Smith')",
+        )
+
+    def test_zero_argument_function(self):
+        expression = self.ir.function(
+            "current_date",
+            data_type=self.date,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "current_date()",
+        )
+
+    def test_native_numeric_function_argument(self):
+        expression = self.ir.function(
+            "substring",
+            self.name,
+            self.ir.native(1),
+            self.ir.native(3),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "substring(`identity`.`firstName`, 1, 3)",
+        )
+
+    def test_nested_functions(self):
+        expression = self.ir.function(
+            "upper",
+            self.ir.function(
+                "trim",
+                self.name,
+                data_type=self.string,
+            ),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "upper(trim(`identity`.`firstName`))",
+        )
+
+    def test_schema_function_argument(self):
+        from app.compiler.type_system import (
+            LogicalType,
+            FieldType,
+        )
+
+        schema = LogicalType(
+            name="object",
+            nullable=True,
+            fields=(
+                FieldType("name", self.string),
+            ),
+        )
+
+        expression = self.ir.function(
+            "from_json",
+            self.name,
+            self.ir.schema_argument(schema),
+            self.ir.native({"mode": "FAILFAST"}),
+            data_type=schema,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "from_json(`identity`.`firstName`, "
+            "'STRUCT<`name`: STRING>', "
+            "map('mode', 'FAILFAST'))",
+        )
+
+    # ==============================================
+    # COLUMN METHOD TRANSLATION
+    # ==============================================
+
+    def test_string_column_methods(self):
+        for method in (
+            "contains",
+            "startswith",
+            "endswith",
+            "rlike",
+        ):
+            with self.subTest(method=method):
+                expression = self.ir.column_method(
+                    self.name,
+                    method,
+                    self.ir.native("abc"),
+                    data_type=self.boolean,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"{method}("
+                    "`identity`.`firstName`, 'abc')",
+                )
+
+    def test_null_column_methods(self):
+        cases = [
+            ("isNull", "IS NULL"),
+            ("isNotNull", "IS NOT NULL"),
+        ]
+
+        for method, operator in cases:
+            with self.subTest(method=method):
+                expression = self.ir.column_method(
+                    self.name,
+                    method,
+                    data_type=self.boolean,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"(`identity`.`firstName` {operator})",
+                )
+
+    def test_null_safe_equality(self):
+        expression = self.ir.column_method(
+            self.name,
+            "eqNullSafe",
+            self.ir.literal("Alice", self.string),
+            data_type=self.boolean,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(`identity`.`firstName` <=> 'Alice')",
+        )
+
+    def test_between(self):
+        expression = self.ir.column_method(
+            self.age,
+            "between",
+            self.ir.literal(18, self.long),
+            self.ir.literal(60, self.long),
+            data_type=self.boolean,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(`age` BETWEEN CAST('18' AS BIGINT) "
+            "AND CAST('60' AS BIGINT))",
+        )
+
+    def test_in_list(self):
+        expression = self.ir.column_method(
+            self.name,
+            "isin",
+            self.ir.literal("Alice", self.string),
+            self.ir.literal("Bob", self.string),
+            data_type=self.boolean,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(`identity`.`firstName` IN ('Alice', 'Bob'))",
+        )
+
+    # ==============================================
+    # CAST EXPRESSIONS
+    # ==============================================
+
+    def test_strict_cast(self):
+        expression = self.ir.cast(
+            self.name,
+            self.long,
+            mode=self.ir.CastMode.STRICT,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(`identity`.`firstName` AS BIGINT)",
+        )
+
+    def test_safe_cast(self):
+        expression = self.ir.cast(
+            self.name,
+            self.long.with_nullable(True),
+            mode=self.ir.CastMode.SAFE,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "TRY_CAST(`identity`.`firstName` AS BIGINT)",
+        )
+
+    # ==============================================
+    # BINARY OPERATORS
+    # ==============================================
+
+    def test_arithmetic_operators(self):
+        cases = [
+            (self.ir.BinaryOperator.ADD, "+"),
+            (self.ir.BinaryOperator.SUBTRACT, "-"),
+            (self.ir.BinaryOperator.MULTIPLY, "*"),
+            (self.ir.BinaryOperator.DIVIDE, "/"),
+            (self.ir.BinaryOperator.MODULO, "%"),
+        ]
+
+        for operator, symbol in cases:
+            with self.subTest(operator=operator):
+                output_type = (
+                    self.double
+                    if operator == self.ir.BinaryOperator.DIVIDE
+                    else self.long
+                )
+
+                expression = self.ir.binary(
+                    operator,
+                    self.age,
+                    self.ir.literal(2, self.long),
+                    output_type,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"(`age` {symbol} CAST('2' AS BIGINT))",
+                )
+
+    def test_comparison_operators(self):
+        cases = [
+            (self.ir.BinaryOperator.EQUAL, "="),
+            (self.ir.BinaryOperator.NOT_EQUAL, "<>"),
+            (self.ir.BinaryOperator.GREATER_THAN, ">"),
+            (self.ir.BinaryOperator.LESS_THAN, "<"),
+            (
+                self.ir.BinaryOperator.GREATER_THAN_OR_EQUAL,
+                ">=",
+            ),
+            (
+                self.ir.BinaryOperator.LESS_THAN_OR_EQUAL,
+                "<=",
+            ),
+        ]
+
+        for operator, symbol in cases:
+            with self.subTest(operator=operator):
+                expression = self.ir.binary(
+                    operator,
+                    self.age,
+                    self.ir.literal(18, self.long),
+                    self.boolean,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"(`age` {symbol} CAST('18' AS BIGINT))",
+                )
+
+    def test_logical_operators(self):
+        left = self.ir.literal(True, self.boolean)
+        right = self.ir.literal(False, self.boolean)
+
+        for operator, symbol in (
+            (self.ir.BinaryOperator.AND, "AND"),
+            (self.ir.BinaryOperator.OR, "OR"),
+        ):
+            with self.subTest(operator=operator):
+                expression = self.ir.binary(
+                    operator,
+                    left,
+                    right,
+                    self.boolean,
+                )
+
+                self.assertEqual(
+                    self.sql(expression),
+                    f"(TRUE {symbol} FALSE)",
+                )
+
+    # ==============================================
+    # UNARY OPERATORS
+    # ==============================================
+
+    def test_logical_not(self):
+        expression = self.ir.unary(
+            self.ir.UnaryOperator.NOT,
+            self.ir.literal(True, self.boolean),
+            self.boolean,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(NOT (TRUE))",
+        )
+
+    def test_numeric_negation(self):
+        expression = self.ir.unary(
+            self.ir.UnaryOperator.NEGATE,
+            self.age,
+            self.long,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(- (`age`))",
+        )
+
+    # ==============================================
+    # CONDITIONAL EXPRESSIONS
+    # ==============================================
+
+    def test_if_else(self):
+        condition = self.ir.binary(
+            self.ir.BinaryOperator.GREATER_THAN_OR_EQUAL,
+            self.age,
+            self.ir.literal(18, self.long),
+            self.boolean,
+        )
+
+        expression = self.ir.conditional(
+            condition,
+            self.ir.literal("Adult", self.string),
+            self.ir.literal("Minor", self.string),
+            self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(CASE WHEN (`age` >= CAST('18' AS BIGINT)) "
+            "THEN 'Adult' ELSE 'Minor' END)",
+        )
+
+    def test_multiple_conditional_branches(self):
+        expression = self.ir.ConditionalExpression(
+            branches=(
+                self.ir.ConditionalBranch(
+                    self.ir.literal(True, self.boolean),
+                    self.ir.literal("A", self.string),
+                ),
+                self.ir.ConditionalBranch(
+                    self.ir.literal(False, self.boolean),
+                    self.ir.literal("B", self.string),
+                ),
+            ),
+            otherwise=self.ir.literal(
+                "C",
+                self.string,
+            ),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(CASE WHEN TRUE THEN 'A' "
+            "WHEN FALSE THEN 'B' ELSE 'C' END)",
+        )
+
+    # ==============================================
+    # COMPLEX EXPRESSIONS
+    # ==============================================
+
+    def test_nested_field_extraction(self):
+        from app.compiler.type_system import (
+            LogicalType,
+            FieldType,
+        )
+
+        object_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType("city.name", self.string),
+            ),
+        )
+
+        expression = self.ir.FieldExpression(
+            value=self.ir.column(
+                ("address",),
+                object_type,
+            ),
+            field_name="city.name",
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "(`address`).`city.name`",
+        )
+
+    def test_construct_array(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        expression = self.ir.ArrayExpression(
+            elements=(
+                self.name,
+                self.ir.literal("Smith", self.string),
+            ),
+            data_type=data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(array(`identity`.`firstName`, "
+            "'Smith') AS ARRAY<STRING>)",
+        )
+
+    def test_construct_struct(self):
+        from app.compiler.type_system import (
+            LogicalType,
+            FieldType,
+        )
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType("name", self.string),
+                FieldType("age", self.long),
+            ),
+        )
+
+        expression = self.ir.StructExpression(
+            fields=(
+                self.ir.NamedExpression(
+                    "name",
+                    self.name,
+                ),
+                self.ir.NamedExpression(
+                    "age",
+                    self.age,
+                ),
+            ),
+            data_type=data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "named_struct('name', "
+            "`identity`.`firstName`, 'age', `age`)",
+        )
+
+    def test_construct_map(self):
+        from app.compiler.type_system import LogicalType
+
+        data_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=self.string,
+        )
+
+        expression = self.ir.MapExpression(
+            entries=(
+                self.ir.MapEntry(
+                    self.ir.literal("name", self.string),
+                    self.name,
+                ),
+            ),
+            data_type=data_type,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(map('name', `identity`.`firstName`) "
+            "AS MAP<STRING, STRING>)",
+        )
+
+    # ==============================================
+    # ALIASES AND FAILURE EXPRESSIONS
+    # ==============================================
+
+    def test_sql_alias(self):
+        expression = self.ir.alias(
+            self.name,
+            "full.name",
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "`identity`.`firstName` AS `full.name`",
+        )
+
+    def test_python_alias(self):
+        expression = self.ir.alias(
+            self.name,
+            "fullName",
+        )
+
+        self.assertEqual(
+            self.renderer.render(expression),
+            "F.expr('`identity`.`firstName`')"
+            ".alias('fullName')",
+        )
+
+    def test_failure_expression(self):
+        expression = self.ir.failure(
+            "Invalid value",
+            self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(raise_error('Invalid value') AS STRING)",
+        )
+
+    def test_failure_message_escaping(self):
+        message = "Patient's value is invalid"
+
+        expression = self.ir.failure(
+            message,
+            self.string,
+        )
+
+        self.assertEqual(
+            self.sql(expression),
+            "CAST(raise_error("
+            + self.sql_string(message)
+            + ") AS STRING)",
+        )
+
+    # ==============================================
+    # PYTHON SOURCE GENERATION
+    # ==============================================
+
+    def test_render_python_expression(self):
+        self.assertEqual(
+            self.renderer.render(self.name),
+            "F.expr('`identity`.`firstName`')",
+        )
+
+    def test_render_multiple_expressions(self):
+        self.assertEqual(
+            self.renderer.render_many(
+                (self.name, self.age)
+            ),
+            (
+                "F.expr('`identity`.`firstName`')",
+                "F.expr('`age`')",
+            ),
+        )
+
+    def test_render_empty_sequence(self):
+        self.assertEqual(
+            self.renderer.render_many(()),
+            (),
+        )
+
+    def test_generated_python_syntax(self):
+        import ast
+
+        expressions = [
+            self.name,
+            self.age,
+            self.ir.literal(
+                "O'Brien\n\\😀",
+                self.string,
+            ),
+            self.ir.alias(
+                self.name,
+                "field'\"\\\n",
+            ),
+            self.ir.cast(
+                self.name,
+                self.long.with_nullable(True),
+                mode=self.ir.CastMode.SAFE,
+            ),
+            self.ir.failure(
+                "Invalid patient's value",
+                self.string,
+            ),
+        ]
+
+        for expression in expressions:
+            with self.subTest(expression=expression.kind):
+                code = self.renderer.render(expression)
+
+                parsed = ast.parse(
+                    code,
+                    mode="eval",
+                )
+
+                self.assertIsInstance(
+                    parsed,
+                    ast.Expression,
+                )
+
+    def test_render_determinism(self):
+        expression = self.ir.function(
+            "upper",
+            self.ir.function(
+                "trim",
+                self.name,
+                data_type=self.string,
+            ),
+            data_type=self.string,
+        )
+
+        first = self.renderer.render(expression)
+
+        for _ in range(10):
+            self.assertEqual(
+                self.renderer.render(expression),
+                first,
+            )
+
+    def test_public_render_expression(self):
+        self.assertEqual(
+            self.render_expression(self.name),
+            self.renderer.render(self.name),
+        )
+
+    def test_public_render_sql_expression(self):
+        self.assertEqual(
+            self.render_sql_expression(self.name),
+            self.sql(self.name),
+        )
+
+    def test_public_node_reference_rendering(self):
+        expression = self.ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        self.assertEqual(
+            self.render_sql_expression(
+                expression,
+                {"n1": "temporary"},
+            ),
+            "`temporary`",
+        )
+
+    def test_invalid_expression(self):
+        for value in (
+            None,
+            123,
+            "upper(name)",
+            {},
+        ):
+            with self.subTest(value=value):
+                self.assert_renderer_error(
+                    lambda: self.renderer.render_sql(value)
+                )
+
+    # ==============================================
+    # COMPILED TRANSFORMATION INTEGRATION
+    # ==============================================
+
+    def test_render_compiled_transformation_graph(self):
+        import ast
+
+        from app.compiler.expression_compiler import (
+            compile_expressions,
+        )
+
+        fixture = TestSemanticValidator()
+        fixture.setUp()
+
+        first = fixture.node(
+            "string.trim",
+            bindings={
+                "value": [
+                    fixture.source("name"),
+                ],
+            },
+            node_id="trimmed",
+            target=None,
+        )
+
+        second = fixture.node(
+            "string.upper",
+            bindings={
+                "value": [
+                    fixture.reference("trimmed"),
+                ],
+            },
+            node_id="uppercase",
+            target="#/properties/result",
+        )
+
+        context = fixture.make_context(
+            [first, second]
+        )
+
+        plan = compile_expressions(context)
+
+        renderer = self.Renderer({
+            "trimmed": "__mapping_node_0001",
+            "uppercase": "__mapping_node_0002",
+        })
+
+        self.assertEqual(
+            renderer.render_sql(
+                plan.get_expression("trimmed")
+            ),
+            "trim(`name`)",
+        )
+
+        self.assertEqual(
+            renderer.render_sql(
+                plan.get_expression("uppercase")
+            ),
+            "upper(`__mapping_node_0001`)",
+        )
+
+        for node in plan.nodes:
+            ast.parse(
+                renderer.render(node.expression),
+                mode="eval",
+            )
+
+    def test_render_compiled_direct_mapping(self):
+        from app.compiler.expression_compiler import (
+            compile_expressions,
+        )
+
+        fixture = TestSemanticValidator()
+        fixture.setUp()
+
+        node = fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    fixture.source("name"),
+                ],
+            },
+        )
+
+        context = fixture.make_context([node])
+
+        plan = compile_expressions(context)
+
+        self.assertEqual(
+            self.renderer.render_sql(
+                plan.nodes[0].expression
+            ),
+            "`name`",
+        )
+
+    def test_render_compiled_safe_cast(self):
+        from app.compiler.expression_compiler import (
+            compile_expressions,
+        )
+
+        fixture = TestSemanticValidator()
+        fixture.setUp()
+
+        node = fixture.node(
+            "basic.cast",
+            bindings={
+                "value": [
+                    fixture.source("name"),
+                ],
+            },
+            parameters={
+                "target_type": {
+                    "type": "long",
+                },
+            },
+            error_policy="return_null",
+        )
+
+        context = fixture.make_context(
+            [node],
+            target_schema=fixture.target_of({
+                "type": ["integer", "null"],
+            }),
+        )
+
+        plan = compile_expressions(context)
+
+        self.assertEqual(
+            self.renderer.render_sql(
+                plan.nodes[0].expression
+            ),
+            "TRY_CAST(`name` AS BIGINT)",
+        )
+
+
+# ==================================================
+# STAGE 4B - RUNTIME VALIDATION RENDERER TESTS
+# ==================================================
+
+import ast
+
+from dataclasses import replace, FrozenInstanceError
+
+from app.compiler.runtime_validation_renderer import (
+    RUNTIME_VALIDATION_STAGE,
+    SUPPORTED_TRANSFORMATION_CHECKS,
+    SUPPORTED_TARGET_CHECKS,
+    RecursiveTypeValidator,
+    RenderedValidationCheck,
+    NativeValidationObligation,
+    RenderedValidationPlan,
+    RuntimeValidationRenderer,
+    render_runtime_validation,
+    render_recursive_validation,
+    sql_or,
+    sql_and,
+    non_null_predicate,
+    finite_number_predicate,
+    guard_non_null,
+)
+
+from app.compiler.type_system import (
+    LogicalType,
+    FieldType,
+)
+
+
+class TestRuntimeValidationRenderer(unittest.TestCase):
+
+    def setUp(self):
+
+        self.fixture = TestTargetBuilder()
+        self.fixture.setUp()
+
+        self.renderer = RuntimeValidationRenderer()
+
+        self.recursive = RecursiveTypeValidator()
+
+        self.string = LogicalType(name="string")
+
+        self.nullable_string = LogicalType(
+            name="string",
+            nullable=True,
+        )
+
+        self.long = LogicalType(name="long")
+
+        self.double = LogicalType(name="double")
+
+        self.nullable_double = LogicalType(
+            name="double",
+            nullable=True,
+        )
+
+        self.boolean = LogicalType(name="boolean")
+
+        self.pointer = "#/properties/result"
+
+        self.projection = self.fixture.builder.build()
+
+        self.check = RenderedValidationCheck(
+            kind="target_non_null",
+            field_pointer=self.pointer,
+            predicate_sql="(`result` IS NULL)",
+            message="Invalid result",
+            node_id="n1",
+        )
+
+        self.native = NativeValidationObligation(
+            kind="non_null_unique_map_keys",
+            node_id="map_node",
+            operation="structural.map",
+            required_settings=(
+                (
+                    "spark.sql.mapKeyDedupPolicy",
+                    "EXCEPTION",
+                ),
+            ),
+        )
+
+    # ==============================================
+    # SHARED HELPERS
+    # ==============================================
+
+    def assert_validation_error(self, callback):
+
+        with self.assertRaises(
+            CompilationError
+        ) as caught:
+            callback()
+
+        self.assertEqual(
+            caught.exception.stage,
+            RUNTIME_VALIDATION_STAGE,
+        )
+
+        return caught.exception
+
+    def render(self, projection=None):
+
+        if projection is None:
+            projection = self.projection
+
+        return self.renderer.render(projection)
+
+    def build_direct(self, source, schema=None):
+
+        target_schema = None
+
+        if schema is not None:
+            target_schema = self.fixture.target_of(
+                schema
+            )
+
+        return self.fixture.build_nodes(
+            [self.fixture.direct(source)],
+            target_schema=target_schema,
+        )
+
+    def check_kinds(self, plan):
+
+        return {
+            check.kind
+            for check in plan.checks
+        }
+
+    def array_type(self, element, nullable=False):
+
+        return LogicalType(
+            name="array",
+            nullable=nullable,
+            element_type=element,
+        )
+
+    def map_type(self, value, nullable=False):
+
+        return LogicalType(
+            name="map",
+            nullable=nullable,
+            key_type=self.string,
+            value_type=value,
+        )
+
+    def object_type(self, fields, nullable=False):
+
+        return LogicalType(
+            name="object",
+            nullable=nullable,
+            fields=tuple(fields),
+        )
+
+    # ==============================================
+    # 01 - SQL BOOLEAN HELPERS
+    # ==============================================
+
+    def test_empty_or(self):
+
+        self.assertEqual(
+            sql_or(()),
+            "FALSE",
+        )
+
+    def test_single_or(self):
+
+        self.assertEqual(
+            sql_or(("a",)),
+            "a",
+        )
+
+    def test_multiple_or(self):
+
+        self.assertEqual(
+            sql_or(("a", "b", "c")),
+            "((a) OR (b) OR (c))",
+        )
+
+    def test_empty_and(self):
+
+        self.assertEqual(
+            sql_and(()),
+            "TRUE",
+        )
+
+    def test_single_and(self):
+
+        self.assertEqual(
+            sql_and(("a",)),
+            "a",
+        )
+
+    def test_multiple_and(self):
+
+        self.assertEqual(
+            sql_and(("a", "b")),
+            "((a) AND (b))",
+        )
+
+    def test_non_null_predicate(self):
+
+        self.assertEqual(
+            non_null_predicate("`result`"),
+            "(`result` IS NULL)",
+        )
+
+    def test_nested_non_null_predicate(self):
+
+        self.assertEqual(
+            non_null_predicate("`name`.`family`"),
+            "(`name`.`family` IS NULL)",
+        )
+
+    def test_finite_predicate_nan(self):
+
+        predicate = finite_number_predicate("`amount`")
+
+        self.assertIn(
+            "isnan(`amount`)",
+            predicate,
+        )
+
+    def test_finite_predicate_positive_infinity(self):
+
+        self.assertIn(
+            "CAST('Infinity' AS DOUBLE)",
+            finite_number_predicate("`amount`"),
+        )
+
+    def test_finite_predicate_negative_infinity(self):
+
+        self.assertIn(
+            "CAST('-Infinity' AS DOUBLE)",
+            finite_number_predicate("`amount`"),
+        )
+
+    def test_finite_predicate_null_guard(self):
+
+        self.assertIn(
+            "`amount` IS NOT NULL",
+            finite_number_predicate("`amount`"),
+        )
+
+    def test_guard_false_predicate(self):
+
+        self.assertEqual(
+            guard_non_null("`value`", "FALSE"),
+            "FALSE",
+        )
+
+    def test_guard_nested_predicate(self):
+
+        self.assertEqual(
+            guard_non_null("`value`", "invalid"),
+            "(CASE WHEN `value` IS NULL "
+            "THEN FALSE ELSE "
+            "coalesce((invalid), FALSE) END)",
+        )
+
+    # ==============================================
+    # 02 - RECURSIVE SCALAR VALIDATION
+    # ==============================================
+
+    def test_nonnullable_string(self):
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                self.string,
+            ),
+            "(`value` IS NULL)",
+        )
+
+    def test_nullable_string(self):
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                self.nullable_string,
+            ),
+            "FALSE",
+        )
+
+    def test_nonnullable_integer(self):
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                self.long,
+            ),
+            "(`value` IS NULL)",
+        )
+
+    def test_nonnullable_boolean(self):
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                self.boolean,
+            ),
+            "(`value` IS NULL)",
+        )
+
+    def test_nonnullable_double(self):
+
+        predicate = self.recursive.render(
+            "`value`",
+            self.double,
+        )
+
+        self.assertIn(
+            "`value` IS NULL",
+            predicate,
+        )
+
+        self.assertIn(
+            "isnan(`value`)",
+            predicate,
+        )
+
+    def test_nullable_double(self):
+
+        predicate = self.recursive.render(
+            "`value`",
+            self.nullable_double,
+        )
+
+        self.assertNotIn(
+            "(`value` IS NULL)",
+            predicate,
+        )
+
+        self.assertIn(
+            "isnan(`value`)",
+            predicate,
+        )
+
+    def test_decimal_validation(self):
+
+        decimal = LogicalType(
+            name="decimal",
+            precision=18,
+            scale=2,
+        )
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                decimal,
+            ),
+            "(`value` IS NULL)",
+        )
+
+    def test_temporal_validation(self):
+
+        for name in ("date", "timestamp"):
+
+            with self.subTest(name=name):
+
+                self.assertEqual(
+                    self.recursive.render(
+                        "`value`",
+                        LogicalType(name=name),
+                    ),
+                    "(`value` IS NULL)",
+                )
+
+    def test_null_type_validation(self):
+
+        data_type = LogicalType(
+            name="null",
+            nullable=True,
+        )
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                data_type,
+            ),
+            "(`value` IS NOT NULL)",
+        )
+
+    def test_exclude_root_nullability(self):
+
+        self.assertEqual(
+            self.recursive.render(
+                "`value`",
+                self.string,
+                include_container_nullability=False,
+            ),
+            "FALSE",
+        )
+
+    def test_exclude_root_nullability_preserves_finite_check(self):
+
+        predicate = self.recursive.render(
+            "`value`",
+            self.double,
+            include_container_nullability=False,
+        )
+
+        self.assertIn(
+            "isnan(`value`)",
+            predicate,
+        )
+
+        self.assertNotIn(
+            "(`value` IS NULL)",
+            predicate,
+        )
+
+    def test_invalid_sql_value(self):
+
+        for value in ("", None, 123):
+
+            with self.subTest(value=value):
+
+                self.assert_validation_error(
+                    lambda: self.recursive.render(
+                        value,
+                        self.string,
+                    )
+                )
+
+    def test_invalid_declared_type(self):
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`value`",
+                {},
+            )
+        )
+
+    def test_invalid_actual_type(self):
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`value`",
+                self.string,
+                actual_type={},
+            )
+        )
+
+    # ==============================================
+    # 03 - RECURSIVE OBJECT VALIDATION
+    # ==============================================
+
+    def test_required_object_field(self):
+
+        data_type = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        predicate = self.recursive.render(
+            "`address`",
+            data_type,
+        )
+
+        self.assertIn(
+            "`address` IS NULL",
+            predicate,
+        )
+
+        self.assertIn(
+            "(`address`).`city` IS NULL",
+            predicate,
+        )
+
+    def test_nullable_object_container(self):
+
+        data_type = self.object_type(
+            [FieldType("city", self.string)],
+            nullable=True,
+        )
+
+        predicate = self.recursive.render(
+            "`address`",
+            data_type,
+        )
+
+        self.assertIn(
+            "CASE WHEN `address` IS NULL THEN FALSE",
+            predicate,
+        )
+
+        self.assertIn(
+            "(`address`).`city` IS NULL",
+            predicate,
+        )
+
+    def test_nullable_object_child(self):
+
+        data_type = self.object_type([
+            FieldType(
+                "city",
+                self.nullable_string,
+            ),
+        ])
+
+        predicate = self.recursive.render(
+            "`address`",
+            data_type,
+            include_container_nullability=False,
+        )
+
+        self.assertEqual(predicate, "FALSE")
+
+    def test_missing_optional_field(self):
+
+        declared = self.object_type([
+            FieldType("city", self.string),
+            FieldType(
+                "country",
+                self.string,
+                required=False,
+            ),
+        ])
+
+        actual = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        predicate = self.recursive.render(
+            "`address`",
+            declared,
+            actual_type=actual,
+        )
+
+        self.assertIn("`city`", predicate)
+
+        self.assertNotIn(
+            "`country`",
+            predicate,
+        )
+
+    def test_present_optional_nonnullable_field(self):
+
+        data_type = self.object_type([
+            FieldType(
+                "country",
+                self.string,
+                required=False,
+            ),
+        ])
+
+        predicate = self.recursive.render(
+            "`address`",
+            data_type,
+        )
+
+        self.assertIn(
+            "(`address`).`country` IS NULL",
+            predicate,
+        )
+
+    def test_missing_required_field_rejected(self):
+
+        declared = self.object_type([
+            FieldType("city", self.string),
+            FieldType("country", self.string),
+        ])
+
+        actual = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`address`",
+                declared,
+                actual_type=actual,
+            )
+        )
+
+    def test_unexpected_object_field_rejected(self):
+
+        declared = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        actual = self.object_type([
+            FieldType("city", self.string),
+            FieldType("unexpected", self.string),
+        ])
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`address`",
+                declared,
+                actual_type=actual,
+            )
+        )
+
+    def test_wrong_actual_object_type(self):
+
+        declared = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`address`",
+                declared,
+                actual_type=self.string,
+            )
+        )
+
+    def test_nested_object(self):
+
+        inner = self.object_type([
+            FieldType("city", self.string),
+        ])
+
+        outer = self.object_type([
+            FieldType("address", inner),
+        ])
+
+        predicate = self.recursive.render(
+            "`patient`",
+            outer,
+        )
+
+        self.assertIn("`address`", predicate)
+
+        self.assertIn("`city`", predicate)
+
+        self.assertGreaterEqual(
+            predicate.count("CASE WHEN"),
+            2,
+        )
+
+    def test_special_object_field_names(self):
+
+        names = (
+            "a.b",
+            "a/b",
+            "a~b",
+            "a b",
+            "a`b",
+        )
+
+        data_type = self.object_type([
+            FieldType(name, self.string)
+            for name in names
+        ])
+
+        predicate = self.recursive.render(
+            "`object`",
+            data_type,
+        )
+
+        for name in names:
+
+            with self.subTest(name=name):
+
+                quoted = (
+                    "`"
+                    + name.replace("`", "``")
+                    + "`"
+                )
+
+                self.assertIn(
+                    quoted,
+                    predicate,
+                )
+
+    def test_nested_finite_number(self):
+
+        data_type = self.object_type([
+            FieldType(
+                "amount",
+                self.nullable_double,
+            ),
+        ])
+
+        predicate = self.recursive.render(
+            "`payment`",
+            data_type,
+        )
+
+        self.assertIn(
+            "isnan((`payment`).`amount`)",
+            predicate,
+        )
+
+    # ==============================================
+    # 04 - RECURSIVE ARRAY VALIDATION
+    # ==============================================
+
+    def test_array_nonnullable_elements(self):
+
+        data_type = self.array_type(
+            self.string
+        )
+
+        predicate = self.recursive.render(
+            "`tags`",
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(`tags`,",
+            predicate,
+        )
+
+        self.assertIn(
+            "__validation_item_0001 IS NULL",
+            predicate,
+        )
+
+    def test_array_nullable_elements(self):
+
+        data_type = self.array_type(
+            self.nullable_string
+        )
+
+        predicate = self.recursive.render(
+            "`tags`",
+            data_type,
+            include_container_nullability=False,
+        )
+
+        self.assertEqual(predicate, "FALSE")
+
+    def test_nullable_array_nonnullable_elements(self):
+
+        data_type = self.array_type(
+            self.string,
+            nullable=True,
+        )
+
+        predicate = self.recursive.render(
+            "`tags`",
+            data_type,
+        )
+
+        self.assertIn(
+            "CASE WHEN `tags` IS NULL THEN FALSE",
+            predicate,
+        )
+
+        self.assertIn(
+            "exists(`tags`,",
+            predicate,
+        )
+
+    def test_array_finite_number_elements(self):
+
+        data_type = self.array_type(
+            self.nullable_double
+        )
+
+        predicate = self.recursive.render(
+            "`scores`",
+            data_type,
+        )
+
+        self.assertIn(
+            "isnan(__validation_item_0001)",
+            predicate,
+        )
+
+    def test_nested_arrays(self):
+
+        data_type = self.array_type(
+            self.array_type(self.long)
+        )
+
+        predicate = self.recursive.render(
+            "`matrix`",
+            data_type,
+        )
+
+        self.assertEqual(
+            predicate.count("exists("),
+            2,
+        )
+
+        self.assertIn(
+            "__validation_item_0001",
+            predicate,
+        )
+
+        self.assertIn(
+            "__validation_item_0002",
+            predicate,
+        )
+
+    def test_array_of_objects(self):
+
+        contact = self.object_type([
+            FieldType("number", self.string),
+        ])
+
+        data_type = self.array_type(contact)
+
+        predicate = self.recursive.render(
+            "`contacts`",
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(`contacts`,",
+            predicate,
+        )
+
+        self.assertIn(
+            "(__validation_item_0001).`number`",
+            predicate,
+        )
+
+    def test_array_of_maps(self):
+
+        data_type = self.array_type(
+            self.map_type(self.string)
+        )
+
+        predicate = self.recursive.render(
+            "`items`",
+            data_type,
+        )
+
+        self.assertIn(
+            "map_values(__validation_item_0001)",
+            predicate,
+        )
+
+        self.assertEqual(
+            predicate.count("exists("),
+            2,
+        )
+
+    def test_wrong_actual_array_type(self):
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`tags`",
+                self.array_type(self.string),
+                actual_type=self.string,
+            )
+        )
+
+    def test_array_lambda_determinism(self):
+
+        data_type = self.array_type(
+            self.array_type(self.string)
+        )
+
+        first = self.recursive.render(
+            "`matrix`",
+            data_type,
+        )
+
+        second = self.recursive.render(
+            "`matrix`",
+            data_type,
+        )
+
+        self.assertEqual(first, second)
+
+    # ==============================================
+    # 05 - RECURSIVE MAP VALIDATION
+    # ==============================================
+
+    def test_map_nonnullable_values(self):
+
+        data_type = self.map_type(
+            self.string
+        )
+
+        predicate = self.recursive.render(
+            "`attributes`",
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(map_values(`attributes`),",
+            predicate,
+        )
+
+        self.assertIn(
+            "__validation_item_0001 IS NULL",
+            predicate,
+        )
+
+    def test_map_nullable_values(self):
+
+        data_type = self.map_type(
+            self.nullable_string
+        )
+
+        predicate = self.recursive.render(
+            "`attributes`",
+            data_type,
+            include_container_nullability=False,
+        )
+
+        self.assertEqual(predicate, "FALSE")
+
+    def test_map_finite_numbers(self):
+
+        data_type = self.map_type(
+            self.double
+        )
+
+        predicate = self.recursive.render(
+            "`amounts`",
+            data_type,
+        )
+
+        self.assertIn(
+            "isnan(__validation_item_0001)",
+            predicate,
+        )
+
+    def test_map_of_objects(self):
+
+        data_type = self.map_type(
+            self.object_type([
+                FieldType("name", self.string),
+            ])
+        )
+
+        predicate = self.recursive.render(
+            "`patients`",
+            data_type,
+        )
+
+        self.assertIn(
+            "map_values(`patients`)",
+            predicate,
+        )
+
+        self.assertIn(
+            "(__validation_item_0001).`name`",
+            predicate,
+        )
+
+    def test_map_of_arrays(self):
+
+        data_type = self.map_type(
+            self.array_type(self.long)
+        )
+
+        predicate = self.recursive.render(
+            "`scores`",
+            data_type,
+        )
+
+        self.assertEqual(
+            predicate.count("exists("),
+            2,
+        )
+
+    def test_wrong_actual_map_type(self):
+
+        self.assert_validation_error(
+            lambda: self.recursive.render(
+                "`attributes`",
+                self.map_type(self.string),
+                actual_type=self.string,
+            )
+        )
+
+    def test_nullable_map_container(self):
+
+        data_type = self.map_type(
+            self.string,
+            nullable=True,
+        )
+
+        predicate = self.recursive.render(
+            "`attributes`",
+            data_type,
+        )
+
+        self.assertIn(
+            "CASE WHEN `attributes` IS NULL "
+            "THEN FALSE",
+            predicate,
+        )
+
+    # ==============================================
+    # 06 - RENDERED VALIDATION CHECK
+    # ==============================================
+
+    def test_check_path(self):
+
+        self.assertEqual(
+            self.check.path,
+            ("result",),
+        )
+
+    def test_check_nested_path(self):
+
+        check = replace(
+            self.check,
+            field_pointer=(
+                "#/properties/name/properties/family"
+            ),
+        )
+
+        self.assertEqual(
+            check.path,
+            ("name", "family"),
+        )
+
+    def test_check_escaped_path(self):
+
+        check = replace(
+            self.check,
+            field_pointer="#/properties/a~1b~0c",
+        )
+
+        self.assertEqual(
+            check.path,
+            ("a/b~c",),
+        )
+
+    def test_check_predicate_python(self):
+
+        self.assertEqual(
+            self.check.render_predicate(),
+            "F.expr('coalesce(((`result` IS NULL)), FALSE)')",
+        )
+
+    def test_check_assertion_sql(self):
+
+        sql = self.check.render_assertion_sql()
+
+        self.assertIn(
+            "raise_error('Invalid result')",
+            sql,
+        )
+
+        self.assertIn(
+            "AS BOOLEAN",
+            sql,
+        )
+
+        self.assertIn(
+            "ELSE TRUE END",
+            sql,
+        )
+
+    def test_check_assertion_python_syntax(self):
+
+        ast.parse(
+            self.check.render_assertion(),
+            mode="eval",
+        )
+
+    def test_check_sensitive_message(self):
+
+        check = replace(
+            self.check,
+            message="Patient's value\nis invalid",
+        )
+
+        self.assertIn(
+            "decode(unhex(",
+            check.render_assertion_sql(),
+        )
+
+        ast.parse(
+            check.render_assertion(),
+            mode="eval",
+        )
+
+    def test_check_serialization(self):
+
+        data = self.check.to_dict()
+
+        self.assertEqual(
+            data["kind"],
+            "target_non_null",
+        )
+
+        self.assertEqual(
+            data["path"],
+            ["result"],
+        )
+
+        self.assertEqual(
+            data["node_id"],
+            "n1",
+        )
+
+        json.dumps(data, allow_nan=False)
+
+    def test_check_is_frozen(self):
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            self.check.kind = "other"
+
+    def test_check_invalid_attributes(self):
+
+        for name in (
+            "kind",
+            "field_pointer",
+            "predicate_sql",
+            "message",
+        ):
+
+            with self.subTest(name=name):
+
+                self.assert_validation_error(
+                    lambda: replace(
+                        self.check,
+                        **{name: ""},
+                    )
+                )
+
+    def test_check_invalid_node_id(self):
+
+        self.assert_validation_error(
+            lambda: replace(
+                self.check,
+                node_id="",
+            )
+        )
+
+    def test_check_without_node_id(self):
+
+        check = replace(
+            self.check,
+            node_id=None,
+        )
+
+        self.assertIsNone(check.node_id)
+
+    # ==============================================
+    # 07 - NATIVE VALIDATION OBLIGATIONS
+    # ==============================================
+
+    def test_native_obligation_kind(self):
+
+        self.assertEqual(
+            self.native.kind,
+            "non_null_unique_map_keys",
+        )
+
+    def test_native_obligation_settings(self):
+
+        self.assertEqual(
+            dict(self.native.required_settings),
+            {
+                "spark.sql.mapKeyDedupPolicy":
+                    "EXCEPTION"
+            },
+        )
+
+    def test_native_obligation_serialization(self):
+
+        data = self.native.to_dict()
+
+        self.assertEqual(
+            data["node_id"],
+            "map_node",
+        )
+
+        self.assertEqual(
+            data["operation"],
+            "structural.map",
+        )
+
+        json.dumps(data, allow_nan=False)
+
+    def test_native_obligation_is_frozen(self):
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            self.native.node_id = "other"
+
+    def test_native_invalid_attributes(self):
+
+        for name in (
+            "kind",
+            "node_id",
+            "operation",
+        ):
+
+            with self.subTest(name=name):
+
+                self.assert_validation_error(
+                    lambda: replace(
+                        self.native,
+                        **{name: ""},
+                    )
+                )
+
+    def test_native_settings_not_tuple(self):
+
+        self.assert_validation_error(
+            lambda: replace(
+                self.native,
+                required_settings=[],
+            )
+        )
+
+    def test_native_invalid_setting_entry(self):
+
+        self.assert_validation_error(
+            lambda: replace(
+                self.native,
+                required_settings=(
+                    ("invalid",),
+                ),
+            )
+        )
+
+    def test_native_duplicate_setting(self):
+
+        self.assert_validation_error(
+            lambda: replace(
+                self.native,
+                required_settings=(
+                    ("setting", "a"),
+                    ("setting", "b"),
+                ),
+            )
+        )
+
+    def test_native_non_string_setting(self):
+
+        self.assert_validation_error(
+            lambda: replace(
+                self.native,
+                required_settings=(
+                    ("setting", 123),
+                ),
+            )
+        )
+
+    # ==============================================
+    # 08 - VALIDATION PLAN CONTRACT
+    # ==============================================
+
+    def test_empty_validation_plan(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+        )
+
+        self.assertEqual(
+            plan.obligation_count,
+            0,
+        )
+
+        self.assertFalse(
+            plan.has_explicit_checks
+        )
+
+        self.assertFalse(
+            plan.has_native_obligations
+        )
+
+    def test_plan_check_count(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertEqual(
+            plan.check_count,
+            1,
+        )
+
+    def test_plan_native_count(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        self.assertEqual(
+            plan.native_obligation_count,
+            1,
+        )
+
+    def test_plan_combined_count(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+            native_obligations=(self.native,),
+        )
+
+        self.assertEqual(
+            plan.obligation_count,
+            2,
+        )
+
+        self.assertTrue(
+            plan.has_explicit_checks
+        )
+
+        self.assertTrue(
+            plan.has_native_obligations
+        )
+
+    def test_plan_get_all_checks(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertEqual(
+            plan.get_checks(),
+            (self.check,),
+        )
+
+    def test_plan_get_field_checks(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertEqual(
+            plan.get_checks(self.pointer),
+            (self.check,),
+        )
+
+    def test_plan_get_unknown_field_checks(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertEqual(
+            plan.get_checks(
+                "#/properties/missing"
+            ),
+            (),
+        )
+
+    def test_plan_duplicate_checks_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(
+                    self.check,
+                    self.check,
+                ),
+            )
+        )
+
+    def test_plan_duplicate_native_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(),
+                native_obligations=(
+                    self.native,
+                    self.native,
+                ),
+            )
+        )
+
+    def test_plan_invalid_check_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(None,),
+            )
+        )
+
+    def test_plan_invalid_native_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(),
+                native_obligations=(None,),
+            )
+        )
+
+    def test_plan_non_tuple_checks_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=[self.check],
+            )
+        )
+
+    def test_plan_non_tuple_native_rejected(self):
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(),
+                native_obligations=[self.native],
+            )
+        )
+
+    def test_plan_is_frozen(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            plan.checks = ()
+
+    # ==============================================
+    # 09 - SPARK SETTINGS CONTRACT
+    # ==============================================
+
+    def test_required_spark_settings(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        self.assertEqual(
+            plan.get_required_spark_settings(),
+            {
+                "spark.sql.mapKeyDedupPolicy":
+                    "EXCEPTION"
+            },
+        )
+
+    def test_empty_spark_settings(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+        )
+
+        self.assertEqual(
+            plan.get_required_spark_settings(),
+            {},
+        )
+
+    def test_valid_spark_settings(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        plan.validate_spark_settings({
+            "spark.sql.mapKeyDedupPolicy":
+                "EXCEPTION"
+        })
+
+    def test_missing_spark_setting(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        self.assert_validation_error(
+            lambda: plan.validate_spark_settings({})
+        )
+
+    def test_wrong_spark_setting(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        self.assert_validation_error(
+            lambda: plan.validate_spark_settings({
+                "spark.sql.mapKeyDedupPolicy":
+                    "LAST_WIN"
+            })
+        )
+
+    def test_conflicting_spark_settings(self):
+
+        other = replace(
+            self.native,
+            node_id="other",
+            required_settings=(
+                (
+                    "spark.sql.mapKeyDedupPolicy",
+                    "LAST_WIN",
+                ),
+            ),
+        )
+
+        self.assert_validation_error(
+            lambda: RenderedValidationPlan(
+                checks=(),
+                native_obligations=(
+                    self.native,
+                    other,
+                ),
+            )
+        )
+
+    def test_shared_spark_setting_consolidated(self):
+
+        other = replace(
+            self.native,
+            node_id="other",
+        )
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(
+                self.native,
+                other,
+            ),
+        )
+
+        self.assertEqual(
+            len(
+                plan.get_required_spark_settings()
+            ),
+            1,
+        )
+
+    # ==============================================
+    # 10 - VALIDATION CODE GENERATION
+    # ==============================================
+
+    def test_empty_invalidity_sql(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+        )
+
+        self.assertEqual(
+            plan.render_invalidity_sql(),
+            "FALSE",
+        )
+
+    def test_empty_assertion_sql(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+        )
+
+        self.assertEqual(
+            plan.render_assertion_sql(),
+            "TRUE",
+        )
+
+    def test_empty_enforcement(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+        )
+
+        self.assertEqual(
+            plan.render_enforcement(),
+            "",
+        )
+
+    def test_native_only_enforcement(self):
+
+        plan = RenderedValidationPlan(
+            checks=(),
+            native_obligations=(self.native,),
+        )
+
+        self.assertEqual(
+            plan.render_enforcement(),
+            "",
+        )
+
+    def test_single_invalidity_sql(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertEqual(
+            plan.render_invalidity_sql(),
+            self.check.predicate_sql,
+        )
+
+    def test_combined_invalidity_sql(self):
+
+        other = replace(
+            self.check,
+            field_pointer="#/properties/other",
+            predicate_sql="(`other` IS NULL)",
+        )
+
+        plan = RenderedValidationPlan(
+            checks=(
+                self.check,
+                other,
+            ),
+        )
+
+        sql = plan.render_invalidity_sql()
+
+        self.assertIn(
+            " OR ",
+            sql,
+        )
+
+        self.assertIn(
+            "`result` IS NULL",
+            sql,
+        )
+
+        self.assertIn(
+            "`other` IS NULL",
+            sql,
+        )
+
+    def test_assertion_branch_order(self):
+
+        other = replace(
+            self.check,
+            field_pointer="#/properties/other",
+            predicate_sql="(`other` IS NULL)",
+            message="Invalid other",
+        )
+
+        plan = RenderedValidationPlan(
+            checks=(
+                self.check,
+                other,
+            ),
+        )
+
+        sql = plan.render_assertion_sql()
+
+        self.assertLess(
+            sql.index("Invalid result"),
+            sql.index("Invalid other"),
+        )
+
+    def test_enforcement_default_dataframe(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        code = plan.render_enforcement()
+
+        self.assertTrue(
+            code.startswith(
+                "target_df = target_df.filter("
+            )
+        )
+
+        self.assertIn(
+            "raise_error",
+            code,
+        )
+
+    def test_enforcement_custom_dataframe(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        self.assertTrue(
+            plan.render_enforcement(
+                "validated_df"
+            ).startswith(
+                "validated_df = validated_df.filter("
+            )
+        )
+
+    def test_invalid_dataframe_names(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        for name in (
+            "",
+            "a.b",
+            "a b",
+            "123",
+            "class",
+            "return",
+            None,
+            "df; print('invalid')",
+        ):
+
+            with self.subTest(name=name):
+
+                self.assert_validation_error(
+                    lambda: plan.render_enforcement(
+                        name
+                    )
+                )
+
+    def test_enforcement_python_syntax(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        ast.parse(
+            plan.render_enforcement(),
+            mode="exec",
+        )
+
+    def test_invalidity_expression_python_syntax(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        ast.parse(
+            plan.render_invalidity_expression(),
+            mode="eval",
+        )
+
+    def test_assertion_expression_python_syntax(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        ast.parse(
+            plan.render_assertion_expression(),
+            mode="eval",
+        )
+
+    def test_enforcement_has_no_separate_action(self):
+
+        plan = RenderedValidationPlan(
+            checks=(self.check,),
+        )
+
+        code = plan.render_enforcement()
+
+        self.assertNotIn(".count(", code)
+
+        self.assertNotIn(".collect(", code)
+
+        self.assertNotIn(".show(", code)
+
+        self.assertNotIn(".take(", code)
+
+    # ==============================================
+    # 11 - TARGET BUILDER INTEGRATION
+    # ==============================================
+
+    def test_public_renderer(self):
+
+        plan = self.render()
+
+        self.assertIsInstance(
+            plan,
+            RenderedValidationPlan,
+        )
+
+    def test_convenience_function(self):
+
+        plan = render_runtime_validation(
+            self.projection
+        )
+
+        self.assertEqual(
+            plan.to_dict(),
+            self.render().to_dict(),
+        )
+
+    def test_invalid_projection_rejected(self):
+
+        for projection in (
+            None,
+            {},
+            [],
+            "projection",
+        ):
+
+            with self.subTest(
+                projection=projection
+            ):
+
+                self.assert_validation_error(
+                    lambda: self.renderer.render(
+                        projection
+                    )
+                )
+
+    def test_direct_mapping_nonnull_check(self):
+
+        plan = self.render()
+
+        self.assertEqual(
+            plan.check_count,
+            1,
+        )
+
+        self.assertEqual(
+            plan.checks[0].kind,
+            "target_non_null",
+        )
+
+    def test_direct_mapping_target_pointer(self):
+
+        plan = self.render()
+
+        self.assertEqual(
+            plan.checks[0].field_pointer,
+            self.pointer,
+        )
+
+    def test_direct_mapping_node_identity(self):
+
+        plan = self.render()
+
+        self.assertEqual(
+            plan.checks[0].node_id,
+            "n1",
+        )
+
+    def test_direct_mapping_final_column(self):
+
+        plan = self.render()
+
+        self.assertEqual(
+            plan.checks[0].predicate_sql,
+            "(`result` IS NULL)",
+        )
+
+        self.assertNotIn(
+            "`name`",
+            plan.checks[0].predicate_sql,
+        )
+
+    def test_nullable_source_check_consolidation(self):
+
+        projection = self.build_direct(
+            "nickname"
+        )
+
+        self.assertGreaterEqual(
+            projection.runtime_check_count,
+            2,
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.check_count,
+            1,
+        )
+
+        self.assertEqual(
+            plan.checks[0].kind,
+            "target_non_null",
+        )
+
+    def test_nullable_target_no_nonnull_check(self):
+
+        projection = self.build_direct(
+            "nickname",
+            {
+                "type": ["string", "null"]
+            },
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.check_count,
+            0,
+        )
+
+    def test_floating_target_check(self):
+
+        projection = self.build_direct(
+            "amount",
+            {
+                "type": ["number", "null"]
+            },
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.check_count,
+            1,
+        )
+
+        self.assertEqual(
+            self.check_kinds(plan),
+            {"target_finite_number"},
+        )
+
+    def test_nonnullable_floating_target(self):
+
+        projection = self.build_direct(
+            "amount",
+            {"type": "number"},
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            self.check_kinds(plan),
+            {
+                "target_non_null",
+                "target_finite_number",
+            },
+        )
+
+    def test_integer_target(self):
+
+        projection = self.build_direct(
+            "age",
+            {"type": "integer"},
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            self.check_kinds(plan),
+            {"target_non_null"},
+        )
+
+    def test_nested_target_check_count(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.check_count,
+            3,
+        )
+
+    def test_nested_target_check_pointers(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            {
+                check.field_pointer
+                for check in plan.checks
+            },
+            {
+                "#/properties/patientId",
+                "#/properties/name/properties/given",
+                "#/properties/name/properties/family",
+            },
+        )
+
+    def test_nested_target_sql_path(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        check = plan.get_checks(
+            "#/properties/name/properties/family"
+        )[0]
+
+        self.assertEqual(
+            check.predicate_sql,
+            "(`name`.`family` IS NULL)",
+        )
+
+    def test_constructed_object_no_redundant_check(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.get_checks(
+                "#/properties/name"
+            ),
+            (),
+        )
+
+    def test_omitted_field_no_check(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.get_checks(
+                "#/properties/address"
+            ),
+            (),
+        )
+
+    def test_nested_optional_field_no_check(self):
+
+        projection = self.fixture.build_nested()
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.get_checks(
+                "#/properties/name/properties/middle"
+            ),
+            (),
+        )
+
+    # ==============================================
+    # 12 - COMPLEX TARGET INTEGRATION
+    # ==============================================
+
+    def test_whole_object_recursive_check(self):
+
+        projection = (
+            self.fixture.build_whole_object()
+        )
+
+        plan = self.render(projection)
+
+        self.assertIn(
+            "target_recursive_type",
+            self.check_kinds(plan),
+        )
+
+    def test_whole_object_required_child_check(self):
+
+        projection = (
+            self.fixture.build_whole_object()
+        )
+
+        plan = self.render(projection)
+
+        check = next(
+            item
+            for item in plan.checks
+            if item.kind == "target_recursive_type"
+        )
+
+        self.assertIn(
+            "(`result`).`city` IS NULL",
+            check.predicate_sql,
+        )
+
+    def test_array_target_recursive_check(self):
+
+        projection = self.build_direct(
+            "tags",
+            {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        )
+
+        plan = self.render(projection)
+
+        self.assertIn(
+            "target_recursive_type",
+            self.check_kinds(plan),
+        )
+
+        check = next(
+            item
+            for item in plan.checks
+            if item.kind == "target_recursive_type"
+        )
+
+        self.assertIn(
+            "exists(`result`,",
+            check.predicate_sql,
+        )
+
+    def test_nullable_array_elements_no_recursive_check(self):
+
+        projection = self.build_direct(
+            "nullable_tags",
+            {
+                "type": ["array", "null"],
+                "items": {
+                    "type": ["string", "null"]
+                },
+            },
+        )
+
+        plan = self.render(projection)
+
+        self.assertNotIn(
+            "target_recursive_type",
+            self.check_kinds(plan),
+        )
+
+    def test_nested_array_target(self):
+
+        projection = self.build_direct(
+            "matrix",
+            {
+                "type": "array",
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    },
+                },
+            },
+        )
+
+        plan = self.render(projection)
+
+        check = next(
+            item
+            for item in plan.checks
+            if item.kind == "target_recursive_type"
+        )
+
+        self.assertEqual(
+            check.predicate_sql.count("exists("),
+            2,
+        )
+
+    def test_map_target_recursive_check(self):
+
+        projection = self.build_direct(
+            "attributes",
+            {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "string"
+                },
+            },
+        )
+
+        plan = self.render(projection)
+
+        check = next(
+            item
+            for item in plan.checks
+            if item.kind == "target_recursive_type"
+        )
+
+        self.assertIn(
+            "map_values(`result`)",
+            check.predicate_sql,
+        )
+
+    def test_complex_target_enforcement_syntax(self):
+
+        projection = (
+            self.fixture.build_whole_object()
+        )
+
+        plan = self.render(projection)
+
+        ast.parse(
+            plan.render_enforcement(),
+            mode="exec",
+        )
+
+    # ==============================================
+    # 13 - NATIVE MAP KEY INTEGRATION
+    # ==============================================
+
+    def make_dynamic_map_projection(self):
+
+        node = self.fixture.node(
+            "structural.map",
+            bindings={
+                "keys": [
+                    self.fixture.source("name"),
+                    self.fixture.literal("fixed"),
+                ],
+                "values": [
+                    self.fixture.source("id"),
+                    self.fixture.literal("value"),
+                ],
+            },
+        )
+
+        return self.fixture.build_nodes(
+            [node],
+            target_schema=self.fixture.target_of({
+                "type": "object",
+                "additionalProperties": {
+                    "type": "string"
+                },
+            }),
+        )
+
+    def test_dynamic_map_native_obligation(self):
+
+        projection = (
+            self.make_dynamic_map_projection()
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.native_obligation_count,
+            1,
+        )
+
+        self.assertEqual(
+            plan.native_obligations[0].kind,
+            "non_null_unique_map_keys",
+        )
+
+    def test_dynamic_map_native_node_identity(self):
+
+        projection = (
+            self.make_dynamic_map_projection()
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.native_obligations[0].node_id,
+            "n1",
+        )
+
+    def test_dynamic_map_required_setting(self):
+
+        projection = (
+            self.make_dynamic_map_projection()
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.get_required_spark_settings(),
+            {
+                "spark.sql.mapKeyDedupPolicy":
+                    "EXCEPTION"
+            },
+        )
+
+    def test_dynamic_map_explicit_checks_preserved(self):
+
+        projection = (
+            self.make_dynamic_map_projection()
+        )
+
+        plan = self.render(projection)
+
+        self.assertTrue(
+            plan.has_native_obligations
+        )
+
+        self.assertTrue(
+            plan.has_explicit_checks
+        )
+
+        self.assertIn(
+            "target_non_null",
+            self.check_kinds(plan),
+        )
+
+    def test_literal_map_no_dynamic_key_obligation(self):
+
+        node = self.fixture.node(
+            "structural.map",
+            bindings={
+                "keys": [
+                    self.fixture.literal("key"),
+                ],
+                "values": [
+                    self.fixture.source("name"),
+                ],
+            },
+        )
+
+        projection = self.fixture.build_nodes(
+            [node],
+            target_schema=self.fixture.target_of({
+                "type": "object",
+                "additionalProperties": {
+                    "type": "string"
+                },
+            }),
+        )
+
+        plan = self.render(projection)
+
+        self.assertEqual(
+            plan.native_obligation_count,
+            0,
+        )
+
+    # ==============================================
+    # 14 - DEFENSIVE VALIDATION
+    # ==============================================
+
+    def test_unsupported_target_check(self):
+
+        obligation = replace(
+            self.projection.target_runtime_checks[0],
+            kind="unsupported_check",
+        )
+
+        self.assert_validation_error(
+            lambda: self.renderer._render_target_check(
+                self.projection,
+                obligation,
+            )
+        )
+
+    def test_unknown_target_pointer(self):
+
+        obligation = replace(
+            self.projection.target_runtime_checks[0],
+            field_pointer="#/properties/missing",
+        )
+
+        self.assert_validation_error(
+            lambda: self.renderer._render_target_check(
+                self.projection,
+                obligation,
+            )
+        )
+
+    def test_wrong_target_node(self):
+
+        obligation = replace(
+            self.projection.target_runtime_checks[0],
+            node_id="wrong_node",
+        )
+
+        self.assert_validation_error(
+            lambda: self.renderer._render_target_check(
+                self.projection,
+                obligation,
+            )
+        )
+
+    def test_duplicate_identical_predicate(self):
+
+        checks = {}
+
+        self.renderer._add_check(
+            checks,
+            self.check,
+        )
+
+        self.renderer._add_check(
+            checks,
+            self.check,
+        )
+
+        self.assertEqual(
+            len(checks),
+            1,
+        )
+
+    def test_conflicting_duplicate_predicate(self):
+
+        checks = {}
+
+        self.renderer._add_check(
+            checks,
+            self.check,
+        )
+
+        conflicting = replace(
+            self.check,
+            predicate_sql="TRUE",
+        )
+
+        self.assert_validation_error(
+            lambda: self.renderer._add_check(
+                checks,
+                conflicting,
+            )
+        )
+
+    def test_supported_target_check_kinds(self):
+
+        self.assertEqual(
+            SUPPORTED_TARGET_CHECKS,
+            frozenset({
+                "target_non_null",
+                "target_finite_number",
+                "target_recursive_type",
+            }),
+        )
+
+    def test_supported_transformation_check_kinds(self):
+
+        self.assertEqual(
+            SUPPORTED_TRANSFORMATION_CHECKS,
+            frozenset({
+                "target_nullability",
+                "finite_json_numbers",
+                "non_null_unique_map_keys",
+            }),
+        )
+
+    # ==============================================
+    # 15 - SERIALIZATION AND DETERMINISM
+    # ==============================================
+
+    def test_plan_serialization(self):
+
+        plan = self.render()
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_nested_plan_serialization(self):
+
+        plan = self.render(
+            self.fixture.build_nested()
+        )
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_native_plan_serialization(self):
+
+        plan = self.render(
+            self.make_dynamic_map_projection()
+        )
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_serialized_counts(self):
+
+        plan = self.render()
+
+        data = plan.to_dict()
+
+        self.assertEqual(
+            data["check_count"],
+            len(data["checks"]),
+        )
+
+        self.assertEqual(
+            data["native_obligation_count"],
+            len(data["native_obligations"]),
+        )
+
+        self.assertEqual(
+            data["obligation_count"],
+            plan.obligation_count,
+        )
+
+    def test_serialization_snapshot_independent(self):
+
+        plan = self.render()
+
+        data = plan.to_dict()
+
+        data["checks"].clear()
+
+        self.assertEqual(
+            plan.check_count,
+            1,
+        )
+
+    def test_render_determinism(self):
+
+        first = self.render()
+
+        second = self.render()
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_nested_render_determinism(self):
+
+        projection = self.fixture.build_nested()
+
+        first = self.render(projection)
+
+        second = self.render(projection)
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+        self.assertEqual(
+            first.render_enforcement(),
+            second.render_enforcement(),
+        )
+
+    def test_recursive_convenience_function(self):
+
+        data_type = self.array_type(
+            self.string
+        )
+
+        expected = self.recursive.render(
+            "`tags`",
+            data_type,
+        )
+
+        actual = render_recursive_validation(
+            "`tags`",
+            data_type,
+        )
+
+        self.assertEqual(
+            expected,
+            actual,
+        )
+
+
 if __name__ == "__main__":
 
     unittest.main(verbosity=2)
