@@ -9,11 +9,16 @@ import NodeInspector from '../components/mapping/NodeInspector'
 import { accepted,bindingType,fieldSelectable,initialNode,labelType,loadRegistry,outputType,schemaType,targetCompatible,unknownType,validateParam } from '../components/mapping/registry'
 import type { DraftNode,Registry,Transformation,TypeInfo } from '../components/mapping/registry'
 import '../styles/mapping.css'
+import MappingPersistence from '../components/mapping/MappingPersistence'
+import {targetCoverage,orphanNodes,serializeMapping,deserializeMapping,assertFinite} from '../components/mapping/persistence'
+import {createMappingConfig,createMappingVersion,getMappingConfig} from '../services/mappingApi'
+import {getSourceConfig} from '../services/sourceApi'
+import {getTargetConfig} from '../services/targetApi'
+import type {SavedMappingConfig} from '../types/mapping'
 
 const fields=(config:SavedConfig|null):FieldView[]=>config?flattenTree(buildTree(config.schema)):[]
 const message=(e:unknown)=>e instanceof Error?e.message:String(e)
-const nextId=()=>crypto.randomUUID?.()??'node-'+Date.now()+'-'+Math.random().toString(36).slice(2)
-const refFor=(config:SavedConfig|null)=>config?{id:configId(config),version:config.version,name:config.name}:null
+const nextId=()=>globalThis.crypto?.randomUUID?.()??'node-'+Date.now()+'-'+Math.random().toString(36).slice(2)
 
 export default function MappingStudio(){
   const [registry,setRegistry]=useState<Registry|null>(null)
@@ -31,6 +36,23 @@ export default function MappingStudio(){
   const [chain,setChain]=useState('')
   const [notice,setNotice]=useState('')
   const [showJson,setShowJson]=useState(false)
+  const [saved,setSaved]=useState<SavedMappingConfig|null>(null)
+  const [name,setName]=useState('')
+  const [description,setDescription]=useState('')
+  const [changeNote,setChangeNote]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [refresh,setRefresh]=useState(0)
+  const [saveError,setSaveError]=useState('')
+  const [success,setSuccess]=useState('')
+  const [baseline,setBaseline]=useState('')
+  const fingerprint=JSON.stringify({name,description,source:source&&[configId(source),source.version],target:target&&[configId(target),target.version],nodes})
+  const dirty=saved?fingerprint!==baseline||!!changeNote:!!(name||description||nodes.length)
+  useEffect(()=>{
+    if(!dirty)return
+    const handler=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=''}
+    window.addEventListener('beforeunload',handler)
+    return ()=>window.removeEventListener('beforeunload',handler)
+  },[dirty])
   useEffect(()=>{
     const ctl=new AbortController()
     loadRegistry(ctl.signal).then(r=>{if(!ctl.signal.aborted){setRegistry(r);setRegistryError('')}}).catch(e=>{if(!ctl.signal.aborted)setRegistryError(message(e))})
@@ -38,13 +60,13 @@ export default function MappingStudio(){
   },[registryRefresh])
   const sourceFields=useMemo(()=>fields(source),[source])
   const targetFields=useMemo(()=>fields(target),[target])
-  const definition=(n:DraftNode)=>registry?.transformations.find(t=>t.id===n.operation&&t.version===n.version)
+  const definition=(n:DraftNode)=>registry?.transformations.find(t=>t.id===n.operation&&t.version===n.version&&t.enabled)
   const types=new Map<string,TypeInfo>()
   for(const n of nodes){const t=definition(n);types.set(n.id,t?outputType(t,n,sourceFields,types):unknownType)}
   const active=nodes.find(n=>n.id===selected)
   const activeDefinition=active?definition(active):undefined
   const sourcePath=(id:string)=>sourceFields.find(f=>f.id===id)?.path??'Missing source'
-  const targetPath=(id:string)=>targetFields.find(f=>f.id===id)?.path??'Missing target'
+  const targetPath=(id:string)=>targetFields.find(f=>f.id===id)?.path??id
   const mappedSource=new Set(nodes.flatMap(n=>Object.values(n.bindings).flat().filter(b=>b.kind==='source'&&b.ref).map(b=>b.ref)))
   const mappedTarget=new Set(nodes.filter(n=>n.target).map(n=>n.target))
   const inputContext=chain?[types.get(chain)??unknownType]:sourceSelection.map(id=>schemaType(sourceFields.find(f=>f.id===id)?.schema??true))
@@ -56,14 +78,15 @@ export default function MappingStudio(){
   const selectedOperation=visible.find(t=>t.id+'@'+t.version===operation)??visible[0]
   const isReady=!!source&&!!target&&!!registry
   function load(kind:'source'|'target',config:SavedConfig){
+    if(busy)return
     const old=kind==='source'?source:target
     if(old&&configId(old)===configId(config)&&old.version===config.version)return
-    if(nodes.length&&!window.confirm('Changing a schema version clears the unsaved mapping draft. Continue?'))return
+    if(nodes.length&&!window.confirm('Changing a schema clears the current transformation nodes. The saved revision remains unchanged. Continue?'))return
     setNodes([]);setSelected('');setChain('');setSourceSelection([]);setTargetSelection('');setNotice('')
     if(kind==='source')setSource(config);else setTarget(config)
   }
   function add(t:Transformation,src=sourceSelection,tgt=targetSelection,from=chain){
-    if(!isReady)return
+    if(!isReady||busy)return
     // Retain ordered inputs; prefill only accepted types, other slots remain explicit.
     const id=nextId()
     const node=initialNode(t,id,[],tgt)
@@ -100,6 +123,10 @@ export default function MappingStudio(){
   function issues(n:DraftNode):string[]{
     const t=definition(n), result:string[]=[]
     if(!t||!registry)return ['Transformation definition unavailable.']
+    if(!t.behavior.supported_null_policies.includes(n.nullPolicy))result.push('Unsupported null policy')
+    if(!t.behavior.supported_error_policies.includes(n.errorPolicy))result.push('Unsupported error policy')
+    if(Object.keys(n.bindings).some(p=>!t.inputs.some(i=>i.id===p)))result.push('Unknown input port')
+    try{assertFinite(n.parameters)}catch(e){result.push(message(e))}
     const earlier=nodes.slice(0,nodes.indexOf(n))
     for(const p of t.inputs){
       const bs=n.bindings[p.id]??[]
@@ -109,9 +136,10 @@ export default function MappingStudio(){
         if(b.kind==='unset'||b.kind!=='literal'&&!b.ref){result.push(label+': select an input');return}
         if(b.kind==='source'&&!sourceFields.some(f=>f.id===b.ref&&fieldSelectable(f)))result.push(label+': source field is unavailable')
         if(b.kind==='node'&&!earlier.some(x=>x.id===b.ref))result.push(label+': must reference an earlier node')
-        if(b.kind==='literal'){try{JSON.parse(b.literal)}catch{result.push(label+': enter valid JSON')}}
+        if(b.kind==='literal'){if(!p.allow_literal)result.push(label+': literal not allowed');try{assertFinite(JSON.parse(b.literal))}catch{result.push(label+': enter valid JSON')}}
         if(!accepted(bindingType(b,sourceFields,types),p.accepted_types))result.push(label+': incompatible input type')
-        if(p.binding_metadata)result.push(...validateParam(registry,p.binding_metadata,b.metadata,label))
+        try{assertFinite(b.metadata)}catch(e){result.push(message(e))}
+        if(p.binding_metadata)result.push(...validateParam(registry,p.binding_metadata,b.metadata,label));else if(Object.keys(b.metadata).length)result.push(label+': unexpected metadata')
       })
     }
     result.push(...validateParam(registry,t.parameters,n.parameters,'Parameters'))
@@ -131,6 +159,7 @@ export default function MappingStudio(){
         if(element&&!accepted(element,c.accepted_types as string[]))result.push('Array element type is incompatible.')
       }
     }
+    if(!n.target&&orphanNodes(nodes).some(x=>x.id===n.id))result.push('Connect this intermediate result to another transformation or a target.')
     if(n.target){
       const f=targetFields.find(f=>f.id===n.target)
       if(!f||!fieldSelectable(f))result.push('Target field is unavailable in this scope.')
@@ -141,12 +170,61 @@ export default function MappingStudio(){
     return result
   }
   const problemCount=nodes.reduce((sum,n)=>sum+issues(n).length,0)
-  const draftPreview=JSON.stringify({note:'V0.1 frontend draft only — not an executable or final MappingConfig',registry_version:registry?.metadata.version,source:refFor(source),target:refFor(target),nodes:nodes.map(n=>({...n,bindings:Object.fromEntries(Object.entries(n.bindings).map(([p,bs])=>[p,bs.map(b=>({...b,ref:b.kind==='source'?sourcePath(b.ref):b.ref,field_pointer:b.kind==='source'?b.ref:undefined}))])),target:n.target?{pointer:n.target,path:targetPath(n.target)}:null}))},null,2)
-  function reset(){if(!nodes.length||window.confirm('Clear all unsaved mappings?')){setNodes([]);setSelected('');setSourceSelection([]);setTargetSelection('');setChain('');setNotice('')}}
+  const coverage=target?targetCoverage(target.schema,mappedTarget):{missing:[],issues:[],total:0,satisfied:0}
+  const blockers:string[]=[]
+  if(!isReady||registryError)blockers.push('Load both saved schemas and the transformation registry.')
+  if(!name.trim())blockers.push('Enter a mapping name.')
+  if(!mappedTarget.size)blockers.push('Assign at least one target field.')
+  if(problemCount)blockers.push(problemCount+' transformation issues — select the highlighted nodes to fix them.')
+  if(new Set(nodes.map(n=>n.id)).size!==nodes.length)blockers.push('Duplicate transformation IDs.')
+  blockers.push(...coverage.issues,...coverage.missing.map(p=>'Required: '+targetPath(p)))
+  const canSave=blockers.length===0
+  let draftPreview='Complete the mappings to view the API payload.'
+  if(isReady&&source&&target&&registry){try{draftPreview=JSON.stringify(serializeMapping(name,description,source,target,registry,nodes),null,2)}catch{/* incomplete editor state */}}
+  function reset(){if(!nodes.length||window.confirm('Clear all current transformations? Saved revisions remain unchanged.')){setNodes([]);setSelected('');setSourceSelection([]);setTargetSelection('');setChain('');setNotice('')}}
+  function newMapping(){
+    if(dirty&&!window.confirm('Discard unsaved changes and start a new mapping?'))return
+    setSaved(null);setBaseline('');setName('');setDescription('');setChangeNote('');setNodes([]);setSelected('');setSourceSelection([]);setTargetSelection('');setChain('');setNotice('');setSaveError('');setSuccess('')
+  }
+  function applySaved(config:SavedMappingConfig,src:SavedConfig,tgt:SavedConfig,restored:DraftNode[]){
+    setSource(src);setTarget(tgt);setNodes(restored);setName(config.name);setDescription(config.description);setChangeNote('');setSaved(config)
+    setBaseline(JSON.stringify({name:config.name,description:config.description,source:[configId(src),src.version],target:[configId(tgt),tgt.version],nodes:restored}))
+    setSelected('');setChain('');setSourceSelection([]);setTargetSelection('');setNotice('')
+  }
+  async function loadSaved(id:string,version:number){
+    if(busy)return
+    if(!registry){setSaveError('Wait for the transformation registry to load.');return}
+    if(dirty&&!window.confirm('Loading a saved mapping discards unsaved changes. Continue?'))return
+    setBusy(true);setSaveError('');setSuccess('')
+    try{
+      const config=await getMappingConfig(id,version)
+      const restored=deserializeMapping(config,registry)
+      const [src,tgt]=await Promise.all([getSourceConfig(config.source.source_id,config.source.version),getTargetConfig(config.target.target_id,config.target.version)])
+      applySaved(config,src,tgt,restored)
+      setSuccess('Loaded '+config.name+' · v'+config.version)
+    }catch(e){setSaveError(message(e))}finally{setBusy(false)}
+  }
+  async function save(asNew=false){
+    if(!source||!target||!registry||!canSave||busy)return
+    if(asNew&&!window.confirm('Create an independent MappingConfig with a new ID?'))return
+    setBusy(true);setSaveError('');setSuccess('')
+    try{
+      const payload=serializeMapping(name,description,source,target,registry,nodes)
+      const result=saved&&!asNew?await createMappingVersion(saved.mapping_id,{...payload,base_version:saved.version,change_note:changeNote}):await createMappingConfig(payload)
+      const restored=deserializeMapping(result,registry)
+      applySaved(result,source,target,restored)
+      setSuccess(saved&&!asNew&&result.version===saved.version?'No changes; existing version retained.':'Saved '+result.name+' · v'+result.version+' to S3.')
+      setRefresh(v=>v+1)
+    }catch(e){setSaveError(message(e))}finally{setBusy(false)}
+  }
   return <div className="mapping-page">
-    <div className="map-page-heading"><div className="page-title"><h1>Mapping Studio</h1><p>Connect source fields to your target schema and configure transformation steps.</p></div><div className="map-header-actions"><span className="status-tag">V0.1 · Session draft</span><button className="button outline compact" disabled={!nodes.length} onClick={()=>setShowJson(v=>!v)}><Code size={15}/>{showJson?'Hide draft':'View draft'}</button><button className="button outline compact" disabled={!nodes.length} onClick={reset}><RotateCcw size={15}/> Clear</button></div></div>
-    <div className="map-configs"><ConfigPicker kind="source" loaded={source} onLoad={c=>load('source',c)}/><ConfigPicker kind="target" loaded={target} onLoad={c=>load('target',c)}/></div>
-    {registryError?<div className="error-banner"><AlertCircle size={18}/><span>{registryError}</span><button className="text-button" onClick={()=>setRegistryRefresh(v=>v+1)}>Retry registry</button></div>:<div className="map-registry-status"><span>{registry?<><Check size={14}/> Registry v{registry.metadata.version} · {registry.transformations.filter(t=>t.enabled).length} transformations</>:<>Loading transformation registry…</>}</span><span>Configuration only · No data execution or S3 writes</span></div>}
+    <div className="map-page-heading"><div className="page-title"><h1>Mapping Studio</h1><p>Connect source fields to your target schema and configure transformation steps.</p></div><div className="map-header-actions"><button className="button outline compact" disabled={!nodes.length} onClick={()=>setShowJson(v=>!v)}><Code size={15}/>{showJson?'Hide JSON':'View JSON'}</button><button className="button outline compact" disabled={!nodes.length||busy} onClick={reset}><RotateCcw size={15}/> Clear</button></div></div>
+    <MappingPersistence saved={saved} name={name} description={description} changeNote={changeNote} onName={setName} onDescription={setDescription} onChangeNote={setChangeNote} busy={busy} refresh={refresh} onRefresh={()=>setRefresh(v=>v+1)} onLoad={loadSaved} onSave={()=>save()} onNew={newMapping} onSaveAsNew={()=>save(true)} canSave={canSave} blockers={blockers} coverage={coverage} dirty={dirty}/>
+    {saveError&&<div className="error-banner map-persist-feedback" role="alert"><AlertCircle size={18}/><span>{saveError}</span><button className="text-button" onClick={()=>setSaveError('')}>Dismiss</button></div>}
+    {success&&<div className="map-ok map-persist-feedback" role="status"><Check size={16}/>{success}</div>}
+    <fieldset className="map-workspace" disabled={busy}>
+    <div className="map-configs"><ConfigPicker key={source?configId(source)+source.version:"source-empty"} kind="source" loaded={source} onLoad={c=>load('source',c)}/><ConfigPicker key={target?configId(target)+target.version:"target-empty"} kind="target" loaded={target} onLoad={c=>load('target',c)}/></div>
+    {registryError?<div className="error-banner"><AlertCircle size={18}/><span>{registryError}</span><button className="text-button" onClick={()=>setRegistryRefresh(v=>v+1)}>Retry registry</button></div>:<div className="map-registry-status"><span>{registry?<><Check size={14}/> Registry v{registry.metadata.version} · {registry.transformations.filter(t=>t.enabled).length} transformations</>:<>Loading transformation registry…</>}</span><span>Configuration only · No data execution</span></div>}
     <div className="map-grid">
       <MappingFields key={'source-'+(source?configId(source)+':'+source.version:'empty')} kind="source" config={source} selected={sourceSelection} mapped={mappedSource} onSelect={id=>{setChain('');setSourceSelection(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id])}}/>
       <section className="panel map-center">
@@ -170,9 +248,11 @@ export default function MappingStudio(){
         {active&&activeDefinition&&registry&&<NodeInspector key={active.id} node={active} definition={activeDefinition} registry={registry} sourceFields={sourceFields} targetFields={targetFields} previous={nodes.slice(0,nodes.indexOf(active))} types={types} issues={issues(active)} onChange={n=>setNodes(old=>old.map(x=>x.id===n.id?n:x))} onRemove={()=>remove(active.id)} onChain={()=>{setChain(active.id);setSourceSelection([]);setTargetSelection('');setSearch('');setNotice('Choose a transformation that consumes this output, then Add.')}}/>}
         <div className="panel-footer"><span>{mappedTarget.size} target fields assigned</span><span>{problemCount?problemCount+' draft issues':'No basic draft issues'}</span></div>
       </section>
-      <MappingFields key={'target-'+(target?configId(target)+':'+target.version:'empty')} kind="target" config={target} selected={targetSelection?[targetSelection]:[]} mapped={mappedTarget} onSelect={id=>setTargetSelection(old=>old===id?'':id)} onDrop={direct}/>
+      <MappingFields missing={new Set(coverage.missing)} key={'target-'+(target?configId(target)+':'+target.version:'empty')} kind="target" config={target} selected={targetSelection?[targetSelection]:[]} mapped={mappedTarget} onSelect={id=>setTargetSelection(old=>old===id?'':id)} onDrop={direct}/>
     </div>
-    {showJson&&<section className="panel map-draft"><div className="panel-heading"><h2><Code size={18}/> Session draft JSON</h2><button className="text-button" onClick={()=>setShowJson(false)}><X size={15}/> Close</button></div><p>For inspection only. This is not the finalized MappingConfig contract and is not saved to S3.</p><pre>{draftPreview}</pre></section>}
-    <div className="map-bottom-note"><AlertCircle size={14}/> Nested array elements and schema alternatives require explicit construction or future scoped iteration. V0.1 performs basic editor checks, not compiler validation.</div>
+    </fieldset>
+    {showJson&&<section className="panel map-draft"><div className="panel-heading"><h2><Code size={18}/> MappingConfig request JSON</h2><button className="text-button" onClick={()=>setShowJson(false)}><X size={15}/> Close</button></div><p>Canonical create request. Saving a revision also supplies its base version and change note.</p><pre>{draftPreview}</pre></section>}
+    <div className="map-bottom-note"><AlertCircle size={14}/> Nested array elements and schema alternatives require explicit construction or future scoped iteration. Backend validates persistence; compiler and runtime validation are still pending.</div>
   </div>
 }
+

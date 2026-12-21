@@ -11,8 +11,8 @@ import { fieldSelectable } from './registry'
 export function ConfigPicker({kind,loaded,onLoad}: {kind:ConfigKind,loaded:SavedConfig|null,onLoad:(config:SavedConfig)=>void}) {
   const [configs,setConfigs]=useState<ConfigSummary[]>([])
   const [versions,setVersions]=useState<ConfigSummary[]>([])
-  const [id,setId]=useState('')
-  const [version,setVersion]=useState('')
+  const [id,setId]=useState(()=>loaded?configId(loaded):'')
+  const [version,setVersion]=useState(()=>loaded?String(loaded.version):'')
   const [refresh,setRefresh]=useState(0)
   const [busy,setBusy]=useState(false)
   const [loadingVersions,setLoadingVersions]=useState(false)
@@ -28,9 +28,9 @@ export function ConfigPicker({kind,loaded,onLoad}: {kind:ConfigKind,loaded:Saved
     if(!id)return
     const ctl=new AbortController()
     const list=kind==='source'?listSourceConfigVersions:listTargetConfigVersions
-    list(id,ctl.signal).then(data=>{if(!ctl.signal.aborted){setVersions(data.versions);setVersion(String(data.latest_version));setLoadingVersions(false)}}).catch(e=>{if(!ctl.signal.aborted){setHistoryError(String(e.message??e));setLoadingVersions(false)}})
+    list(id,ctl.signal).then(data=>{if(!ctl.signal.aborted){setVersions(data.versions);setVersion(String(loaded&&configId(loaded)===id?loaded.version:data.latest_version));setLoadingVersions(false)}}).catch(e=>{if(!ctl.signal.aborted){setHistoryError(String(e.message??e));setLoadingVersions(false)}})
     return ()=>ctl.abort()
-  },[kind,id,refresh])
+  },[kind,id,refresh,loaded])
   const choose=(v:string)=>{setId(v);setVersions([]);setVersion('');setHistoryError('');setLoadingVersions(!!v)}
   async function load(){
     if(!id||!version)return
@@ -52,7 +52,7 @@ export function ConfigPicker({kind,loaded,onLoad}: {kind:ConfigKind,loaded:Saved
   </section>
 }
 
-export function MappingFields({kind,config,selected,mapped,onSelect,onDrop}: {kind:ConfigKind,config:SavedConfig|null,selected:string[],mapped:Set<string>,onSelect:(id:string)=>void,onDrop?:(sourceId:string,targetId:string)=>void}) {
+export function MappingFields({kind,config,selected,mapped,missing,onSelect,onDrop}: {kind:ConfigKind,config:SavedConfig|null,selected:string[],mapped:Set<string>,missing?:Set<string>,onSelect:(id:string)=>void,onDrop?:(sourceId:string,targetId:string)=>void}) {
   const [search,setSearch]=useState('')
   const root=useMemo(()=>config?buildTree(config.schema):null,[config])
   const all=useMemo(()=>root?flattenTree(root):[],[root])
@@ -62,12 +62,14 @@ export function MappingFields({kind,config,selected,mapped,onSelect,onDrop}: {ki
   const render=(f:FieldView)=>{
     if(!matches.has(f.id))return null
     const canSelect=fieldSelectable(f)
+    const covered=mapped.has(f.id)||(kind==='target'&&f.ancestors.some(a=>mapped.has(a)))
+    const needsMapping=missing?.has(f.id)??false
     const isOpen=!!q||!closed.has(f.id)
     return <div key={f.id}>
-      <div className={'map-field '+(selected.includes(f.id)?'map-field-selected ':'')+(mapped.has(f.id)?'map-field-mapped':'')} style={{paddingLeft:Math.min(f.depth*12,48)}} onDragOver={e=>{if(kind==='target'&&canSelect&&onDrop)e.preventDefault()}} onDrop={e=>{if(kind==='target'&&canSelect&&onDrop){e.preventDefault();const id=e.dataTransfer.getData('application/x-schemacanvas-field');if(id)onDrop(id,f.id)}}}>
+      <div className={'map-field '+(selected.includes(f.id)?'map-field-selected ':'')+(covered?'map-field-mapped ':'')+(needsMapping?'map-field-required-missing':'')} style={{paddingLeft:Math.min(f.depth*12,48)}} onDragOver={e=>{if(kind==='target'&&canSelect&&onDrop)e.preventDefault()}} onDrop={e=>{if(kind==='target'&&canSelect&&onDrop){e.preventDefault();const id=e.dataTransfer.getData('application/x-schemacanvas-field');if(id)onDrop(id,f.id)}}}>
         {f.children.length>0?<button className="map-tree-toggle" title={isOpen?'Collapse':'Expand'} aria-label={(isOpen?'Collapse ':'Expand ')+f.name} onClick={()=>setClosed(old=>{const n=new Set(old);if(n.has(f.id))n.delete(f.id);else n.add(f.id);return n})}>{isOpen?<ChevronDown size={14}/>:<ChevronRight size={14}/>}</button>:<span className="map-tree-toggle"/>}
         <button className="map-field-button" disabled={!canSelect} aria-pressed={selected.includes(f.id)} onClick={()=>onSelect(f.id)} draggable={kind==='source'&&canSelect} onDragStart={e=>{e.dataTransfer.setData('application/x-schemacanvas-field',f.id);e.dataTransfer.effectAllowed='link'}} title={canSelect?f.path:f.path+' · Requires an explicit array or schema context'}>
-          {mapped.has(f.id)?<Check className="map-check" size={12}/>:<Circle size={9} className="map-port"/>}<span className="map-field-name">{f.name}</span><span className="type-tag">{typeLabel(f.schema)}</span>
+          {covered?<Check className="map-check" size={12}/>:<Circle size={9} className="map-port"/>}<span className="map-field-name">{f.name}</span>{kind==='target'&&f.required&&<span className="map-required" title="Required property">*</span>}<span className="type-tag">{typeLabel(f.schema)}</span>
         </button>
       </div>
       {isOpen&&f.children.map(render)}
@@ -77,6 +79,7 @@ export function MappingFields({kind,config,selected,mapped,onSelect,onDrop}: {ki
     <div className="panel-heading"><h2>{kind==='source'?<Database size={18}/>:<Target size={18}/>} {kind==='source'?'Source fields':'Target fields'}</h2><span className="map-count">{all.filter(fieldSelectable).length}</span></div>
     <div className="map-tree-tools"><label className="search-field"><Search size={14}/><input aria-label={'Search '+kind+' fields'} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Find field…"/></label><div className="map-tree-actions"><button className="text-button" onClick={()=>setClosed(new Set())}>Expand all</button><button className="text-button" onClick={()=>setClosed(new Set(all.filter(f=>f.depth>0&&f.children.length).map(f=>f.id)))}>Collapse all</button></div></div>
     <div className="map-tree-scroll">{root?root.children.filter(f=>matches.has(f.id)).length?root.children.map(render):<p className="empty-small">No matching fields.</p>:<p className="empty-small">Load a saved {kind} configuration above.</p>}</div>
-    <div className="panel-footer">{kind==='source'?'Select one or more fields':'Select a destination field'}<span>{mapped.size} mapped</span></div>
+    <div className="panel-footer">{kind==='source'?'Select one or more fields':'* Required · select destination'}<span>{mapped.size} mapped</span></div>
   </section>
 }
+

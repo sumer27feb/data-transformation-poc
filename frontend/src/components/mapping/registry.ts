@@ -8,7 +8,7 @@ export type ParameterSchema = {type?:string|string[], $ref?:string, enum?:unknow
 export type Port = {id:string,label:string,accepted_types:string[],min_occurrences:number,max_occurrences:number|null,ordered:boolean,allow_literal:boolean,binding_metadata?:ParameterSchema}
 export type Output = {id:string,label:string,type_resolution:Record<string,unknown>}
 export type Transformation = {id:string,name:string,description:string,category:string,version:number,enabled:boolean,inputs:Port[],outputs:Output[],parameters:ParameterSchema, constraints:Record<string,unknown>[],behavior:{supported_null_policies:string[],default_null_policy:string,supported_error_policies:string[],default_error_policy:string,execution_scope:string},execution:{pyspark:{handler_id:string,functions:string[],implementation_status:string}},presentation?:{example?:unknown}}
-export type Registry = {metadata:{name:string,version:string,status:string,spark_baseline_version:string},$defs:Record<string,ParameterSchema>,categories:{id:string,name:string}[],transformations:Transformation[]}
+export type Registry = {metadata:{name:string,version:string,data_type_registry_version:string,status:string,spark_baseline_version:string},$defs:Record<string,ParameterSchema>,categories:{id:string,name:string}[],transformations:Transformation[]}
 // Local editor state, not a committed MappingConfig/API model.
 export type Binding = {kind:'source'|'node'|'literal'|'unset',ref:string,literal:string,metadata:Record<string,unknown>}
 export type DraftNode = {id:string,operation:string,version:number,bindings:Record<string,Binding[]>,parameters:Record<string,unknown>,nullPolicy:string,errorPolicy:string,target:string}
@@ -136,7 +136,8 @@ export async function loadRegistry(signal?:AbortSignal):Promise<Registry> {
   const response=await fetch(url,{signal})
   if(!response.ok)throw new Error('Registry request failed ('+response.status+').')
   const r=await response.json() as Registry
-  if(!r?.metadata?.version||!r.$defs||!Array.isArray(r.categories)||!Array.isArray(r.transformations)||!r.transformations.every(t=>t.id&&t.version&&Array.isArray(t.inputs)&&Array.isArray(t.outputs)&&t.parameters&&t.behavior&&t.execution?.pyspark))throw new Error('Incompatible transformation registry response.')
+  if(!r?.metadata?.version||!r.metadata.data_type_registry_version||!r.$defs||!Array.isArray(r.categories)||!Array.isArray(r.transformations)||!r.transformations.every(t=>t.id&&t.version&&Array.isArray(t.inputs)&&Array.isArray(t.outputs)&&t.parameters&&t.behavior&&t.execution?.pyspark))throw new Error('Incompatible transformation registry response.')
   if(new Set(r.transformations.map(t=>t.id+'@'+t.version)).size!==r.transformations.length)throw new Error('Duplicate registry entries.')
   return r
 }
+

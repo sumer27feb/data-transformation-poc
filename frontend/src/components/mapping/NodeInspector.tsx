@@ -8,7 +8,7 @@ const title=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase())
 function JsonValue({value,onChange,label}:{value:unknown,onChange:(v:unknown)=>void,label:string}){
   const [raw,setRaw]=useState(()=>value===undefined?'':JSON.stringify(value,null,2))
   const [bad,setBad]=useState(false)
-  return <><textarea aria-label={label} className="map-json-input" rows={3} value={raw} placeholder='Enter JSON, e.g. "text" or [1, 2]' onChange={e=>{const s=e.target.value;setRaw(s);if(!s.trim()){setBad(false);onChange(undefined);return}try{onChange(JSON.parse(s));setBad(false)}catch{setBad(true);onChange(undefined)}}}/>{bad&&<small className="map-error">Invalid JSON.</small>}</>
+  return <><textarea aria-label={label} className="map-json-input" rows={3} value={raw} placeholder='Enter JSON, e.g. "text" or [1, 2]' onChange={e=>{const s=e.target.value;setRaw(s);if(!s.trim()){setBad(false);onChange(undefined);return}try{onChange(JSON.parse(s));setBad(false)}catch{setBad(true);onChange(Number.NaN)}}}/>{bad&&<small className="map-error">Invalid JSON.</small>}</>
 }
 function Parameter({name,schema,value,change,registry,required}: {name:string,schema:ParameterSchema,value:unknown,change:(v:unknown)=>void,registry:Registry,required:boolean}){
   const s=resolveParam(registry,schema)
@@ -19,7 +19,7 @@ function Parameter({name,schema,value,change,registry,required}: {name:string,sc
   const options=s.enum
   return <label className="map-param"><span>{label}{required?' *':''}</span>
     {refType?<><select aria-label={label} value={descriptor.type??''} onChange={e=>change(e.target.value?{type:e.target.value}:undefined)}><option value="">Select type…</option>{descriptorOptions.map(t=><option key={String(t)}>{String(t)}</option>)}</select>
-      {descriptor.type&&['decimal','array','map','object'].includes(descriptor.type)&&<><small>Type parameters (JSON, optional; exact descriptor checked by future backend)</small><JsonValue key={descriptor.type} label={label+' parameters'} value={descriptor.parameters} onChange={v=>change(v===undefined?{type:descriptor.type}:{type:descriptor.type,parameters:v})}/></>}
+      {descriptor.type&&['decimal','array','map','object'].includes(descriptor.type)&&<><small>Type parameters (JSON, optional; descriptor checked before persistence)</small><JsonValue key={descriptor.type} label={label+' parameters'} value={descriptor.parameters} onChange={v=>change(v===undefined?{type:descriptor.type}:{type:descriptor.type,parameters:v})}/></>}
     </>:options?<select aria-label={label} value={value===undefined?'':JSON.stringify(value)} onChange={e=>change(e.target.value===''?undefined:JSON.parse(e.target.value))}><option value="">Select…</option>{options.map(v=><option key={JSON.stringify(v)} value={JSON.stringify(v)}>{String(v)}</option>)}</select>
       :s.type==='boolean'?<select aria-label={label} value={value===undefined?'':String(value)} onChange={e=>change(e.target.value===''?undefined:e.target.value==='true')}><option value="">Not set</option><option value="true">True</option><option value="false">False</option></select>
       :s.type==='string'?<input aria-label={label} value={typeof value==='string'?value:''} placeholder={s.default!==undefined?String(s.default):label} onChange={e=>change(e.target.value)}/>
@@ -40,7 +40,7 @@ export default function NodeInspector({node,definition,registry,sourceFields,tar
     <h4>Inputs <span>Ordered, named ports</span></h4>
     {!definition.inputs.length&&<p className="muted map-description">No input fields required.</p>}
     {definition.inputs.map(port=><div className="map-input-group" key={port.id}><div className="map-port-heading"><strong>{port.label}</strong><small>{port.accepted_types.join(' / ')} · {port.min_occurrences}–{port.max_occurrences??'∞'}</small></div>
-      {node.bindings[port.id].map((b,i)=><div className="map-binding" key={i}>
+      {(node.bindings[port.id]??[]).map((b,i)=><div className="map-binding" key={i}>
         <div className="map-binding-line">
           <select aria-label={port.label+' input '+(i+1)+' kind'} value={b.kind} onChange={e=>updateBinding(port.id,i,{...blankBinding(),kind:e.target.value as Binding['kind'],metadata:b.metadata})}>
             <option value="unset">Choose input…</option><option value="source">Source field</option><option value="node">Node output</option>{port.allow_literal&&<option value="literal">Literal value</option>}
@@ -51,16 +51,17 @@ export default function NodeInspector({node,definition,registry,sourceFields,tar
           {port.ordered&&node.bindings[port.id].length>1&&<><button className="icon-button" title="Move up" aria-label={'Move '+port.label+' '+(i+1)+' up'} disabled={i===0} onClick={()=>reorder(port.id,i,i-1)}><ArrowUp size={13}/></button><button className="icon-button" title="Move down" aria-label={'Move '+port.label+' '+(i+1)+' down'} disabled={i===node.bindings[port.id].length-1} onClick={()=>reorder(port.id,i,i+1)}><ArrowDown size={13}/></button></>}
           <button className="icon-button" title="Remove input" aria-label={'Remove '+port.label+' '+(i+1)} disabled={node.bindings[port.id].length<=port.min_occurrences} onClick={()=>onChange({...node,bindings:{...node.bindings,[port.id]:node.bindings[port.id].filter((_,j)=>i!==j)}})}><Trash2 size={13}/></button>
         </div>
-        {Object.entries(port.binding_metadata?.properties??{}).map(([k,s])=><Parameter key={k} registry={registry} name={k} schema={s} value={b.metadata[k]} required={port.binding_metadata?.required?.includes(k)??false} change={v=>updateBinding(port.id,i,{...b,metadata:{...b.metadata,[k]:v}})}/>)}
+        {Object.entries(port.binding_metadata?.properties??{}).map(([k,s])=><Parameter key={k} registry={registry} name={k} schema={s} value={b.metadata[k]} required={port.binding_metadata?.required?.includes(k)??false} change={v=>{const metadata={...b.metadata};if(v===undefined)delete metadata[k];else metadata[k]=v;updateBinding(port.id,i,{...b,metadata})}}/>)}
       </div>)}
       <button className="text-button" disabled={port.max_occurrences!==null&&node.bindings[port.id].length>=port.max_occurrences} onClick={()=>onChange({...node,bindings:{...node.bindings,[port.id]:[...node.bindings[port.id],blankBinding()]}})}><Plus size={14}/> Add input</button>
     </div>)}
     {!!Object.keys(definition.parameters.properties??{}).length&&<><h4>Parameters</h4><div className="map-params">{Object.entries(definition.parameters.properties??{}).map(([k,s])=><Parameter key={k} name={k} schema={s} value={node.parameters[k]} change={v=>setParam(k,v)} registry={registry} required={definition.parameters.required?.includes(k)??false}/>)}</div></>}
     <h4>Behavior</h4><div className="map-params two"><label className="map-param">Null policy<select value={node.nullPolicy} onChange={e=>onChange({...node,nullPolicy:e.target.value})}>{definition.behavior.supported_null_policies.map(v=><option key={v}>{v}</option>)}</select></label><label className="map-param">Error policy<select value={node.errorPolicy} onChange={e=>onChange({...node,errorPolicy:e.target.value})}>{definition.behavior.supported_error_policies.map(v=><option key={v}>{v}</option>)}</select></label></div>
     <h4>Output <span>{labelType(types.get(node.id)??{type:'unknown'})}</span></h4>
-    <label className="map-param">Target field<select aria-label="Output target field" value={node.target} onChange={e=>onChange({...node,target:e.target.value})}><option value="">Intermediate result (no target)</option>{targetFields.filter(fieldSelectable).map(f=><option value={f.id} key={f.id}>{f.path} ({labelType(schemaType(f.schema))})</option>)}</select></label>
+    <label className="map-param">Target field<select aria-label="Output target field" value={node.target} onChange={e=>onChange({...node,target:e.target.value})}><option value="">Intermediate result (no target)</option>{targetFields.filter(fieldSelectable).map(f=><option value={f.id} key={f.id}>{f.path} ({labelType(schemaType(f.schema))}){f.required?' · required':''}</option>)}</select></label>
     <button className="button outline compact map-chain" onClick={onChain}><ArrowRight size={15}/> Chain another transformation</button>
-    {issues.length>0?<div className="map-issues" role="status">{issues.map((msg,i)=><div key={i}>{msg}</div>)}</div>:<p className="map-ok">Required inputs and parameters configured. Runtime validation pending.</p>}
+    {issues.length>0?<div className="map-issues" role="status">{issues.map((msg,i)=><div key={i}>{msg}</div>)}</div>:<p className="map-ok">Inputs and parameters configured.</p>}
     <details className="map-example"><summary>Registry details and example</summary><small>PySpark: {definition.execution.pyspark.functions.join(', ')} · {definition.execution.pyspark.implementation_status}</small><pre>{JSON.stringify(definition.presentation?.example??{},null,2)}</pre></details>
   </section>
 }
+
