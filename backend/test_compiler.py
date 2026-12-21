@@ -23043,8 +23043,6 @@ class TestTargetBuilder(unittest.TestCase):
 
     def test_unsupported_string_constraints(self):
         constraints = {
-            "minLength": 1,
-            "maxLength": 100,
             "pattern": "^[A-Z]+$",
             "enum": ["ACTIVE", "INACTIVE"],
             "const": "ACTIVE",
@@ -23135,7 +23133,7 @@ class TestTargetBuilder(unittest.TestCase):
             "type": "array",
             "items": {
                 "type": "string",
-                "maxLength": 50,
+                "pattern": "^[A-Z]+$",
             },
         })
 
@@ -23151,7 +23149,7 @@ class TestTargetBuilder(unittest.TestCase):
             "type": "object",
             "additionalProperties": {
                 "type": "string",
-                "minLength": 1,
+                "pattern": "^[A-Z]+$",
             },
         })
 
@@ -27346,6 +27344,7 @@ class TestRuntimeValidationRenderer(unittest.TestCase):
                 "target_non_null",
                 "target_finite_number",
                 "target_recursive_type",
+                "target_string_constraints",
             }),
         )
 
@@ -27478,6 +27477,827 @@ class TestRuntimeValidationRenderer(unittest.TestCase):
             expected,
             actual,
         )
+
+
+# ==================================================
+# STAGE 4B.1 - STRING CONSTRAINT ENFORCEMENT
+# ==================================================
+
+from app.compiler.runtime_validation_renderer import (
+    RecursiveStringConstraintValidator,
+)
+
+
+class TestStringConstraintEnforcement(unittest.TestCase):
+
+    def setUp(self):
+
+        self.fixture = TestTargetBuilder()
+        self.fixture.setUp()
+
+        self.validator = (
+            RecursiveStringConstraintValidator()
+        )
+
+        self.string = LogicalType(
+            name="string"
+        )
+
+        self.nullable_string = LogicalType(
+            name="string",
+            nullable=True,
+        )
+
+    # ==============================================
+    # HELPERS
+    # ==============================================
+
+    def build_projection(self, source, schema):
+
+        return self.fixture.build_nodes(
+            [self.fixture.direct(source)],
+            target_schema=self.fixture.target_of(
+                schema
+            ),
+        )
+
+    def get_constraint_check(self, projection):
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        checks = [
+            check
+            for check in plan.checks
+            if check.kind == "target_string_constraints"
+        ]
+
+        self.assertEqual(len(checks), 1)
+
+        return checks[0]
+
+    def render(self, constraints, data_type=None):
+
+        return self.validator.render(
+            value="`result`",
+            constraints=constraints,
+            data_type=data_type or self.string,
+        )
+
+    # ==============================================
+    # SCALAR STRING CONSTRAINTS
+    # ==============================================
+
+    def test_min_length(self):
+
+        predicate = self.render({
+            "minLength": 1,
+        })
+
+        self.assertIn(
+            "length(`result`) < 1",
+            predicate,
+        )
+
+    def test_max_length(self):
+
+        predicate = self.render({
+            "maxLength": 100,
+        })
+
+        self.assertIn(
+            "length(`result`) > 100",
+            predicate,
+        )
+
+    def test_combined_length_constraints(self):
+
+        predicate = self.render({
+            "minLength": 1,
+            "maxLength": 100,
+        })
+
+        self.assertIn(
+            "length(`result`) < 1",
+            predicate,
+        )
+
+        self.assertIn(
+            "length(`result`) > 100",
+            predicate,
+        )
+
+        self.assertIn(" OR ", predicate)
+
+    def test_exact_length(self):
+
+        predicate = self.render({
+            "minLength": 10,
+            "maxLength": 10,
+        })
+
+        self.assertIn(
+            "length(`result`) < 10",
+            predicate,
+        )
+
+        self.assertIn(
+            "length(`result`) > 10",
+            predicate,
+        )
+
+    def test_zero_min_length(self):
+
+        predicate = self.render({
+            "minLength": 0,
+        })
+
+        self.assertIn(
+            "length(`result`) < 0",
+            predicate,
+        )
+
+    def test_zero_max_length(self):
+
+        predicate = self.render({
+            "maxLength": 0,
+        })
+
+        self.assertIn(
+            "length(`result`) > 0",
+            predicate,
+        )
+
+    def test_empty_constraints(self):
+
+        self.assertEqual(
+            self.render({}),
+            "FALSE",
+        )
+
+    def test_nullable_string(self):
+
+        predicate = self.render(
+            {"minLength": 1},
+            self.nullable_string,
+        )
+
+        self.assertIn(
+            "CASE WHEN `result` IS NULL THEN FALSE",
+            predicate,
+        )
+
+    def test_non_string_instance(self):
+
+        self.assertEqual(
+            self.render(
+                {"minLength": 1},
+                LogicalType(name="long"),
+            ),
+            "FALSE",
+        )
+
+    def test_null_instance(self):
+
+        self.assertEqual(
+            self.render(
+                {"minLength": 1},
+                LogicalType(
+                    name="null",
+                    nullable=True,
+                ),
+            ),
+            "FALSE",
+        )
+
+    # ==============================================
+    # INVALID CONSTRAINT DEFINITIONS
+    # ==============================================
+
+    def test_invalid_min_length(self):
+
+        for value in (
+            -1,
+            1.5,
+            "1",
+            True,
+            None,
+        ):
+
+            with self.subTest(value=value):
+
+                with self.assertRaises(
+                    CompilationError
+                ):
+
+                    self.render({
+                        "minLength": value,
+                    })
+
+    def test_invalid_max_length(self):
+
+        for value in (
+            -1,
+            1.5,
+            "100",
+            False,
+            None,
+        ):
+
+            with self.subTest(value=value):
+
+                with self.assertRaises(
+                    CompilationError
+                ):
+
+                    self.render({
+                        "maxLength": value,
+                    })
+
+    def test_inconsistent_length_range(self):
+
+        with self.assertRaises(
+            CompilationError
+        ):
+
+            self.render({
+                "minLength": 100,
+                "maxLength": 10,
+            })
+
+    def test_unknown_constraint_rejected(self):
+
+        with self.assertRaises(
+            CompilationError
+        ):
+
+            self.render({
+                "pattern": "^[A-Z]+$",
+            })
+
+    def test_temporal_constraints_rejected(self):
+
+        for name in ("date", "timestamp"):
+
+            with self.subTest(name=name):
+
+                with self.assertRaises(
+                    CompilationError
+                ):
+
+                    self.render(
+                        {"minLength": 1},
+                        LogicalType(name=name),
+                    )
+
+    # ==============================================
+    # RECURSIVE OBJECT VALIDATION
+    # ==============================================
+
+    def test_object_property_constraint(self):
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType(
+                    "city",
+                    self.string,
+                ),
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "properties": {
+                    "city": {
+                        "minLength": 1,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "length((`result`).`city`) < 1",
+            predicate,
+        )
+
+    def test_absent_optional_property(self):
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType(
+                    "city",
+                    self.string,
+                ),
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "properties": {
+                    "country": {
+                        "minLength": 1,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertEqual(
+            predicate,
+            "FALSE",
+        )
+
+    def test_multiple_object_properties(self):
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType("city", self.string),
+                FieldType("country", self.string),
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "properties": {
+                    "city": {
+                        "minLength": 1,
+                    },
+                    "country": {
+                        "maxLength": 100,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "length((`result`).`city`) < 1",
+            predicate,
+        )
+
+        self.assertIn(
+            "length((`result`).`country`) > 100",
+            predicate,
+        )
+
+    def test_escaped_object_property(self):
+
+        data_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType(
+                    "a`b",
+                    self.string,
+                ),
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "properties": {
+                    "a`b": {
+                        "minLength": 1,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "`a``b`",
+            predicate,
+        )
+
+    # ==============================================
+    # RECURSIVE ARRAY VALIDATION
+    # ==============================================
+
+    def test_array_string_constraint(self):
+
+        data_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        predicate = self.render(
+            {
+                "items": {
+                    "minLength": 1,
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(`result`,",
+            predicate,
+        )
+
+        self.assertIn(
+            "length(__constraint_item_0001) < 1",
+            predicate,
+        )
+
+    def test_nested_array_constraint(self):
+
+        data_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="array",
+                element_type=self.string,
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "items": {
+                    "items": {
+                        "maxLength": 50,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertEqual(
+            predicate.count("exists("),
+            2,
+        )
+
+        self.assertIn(
+            "length(__constraint_item_0002) > 50",
+            predicate,
+        )
+
+    def test_array_of_objects_constraint(self):
+
+        data_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="object",
+                fields=(
+                    FieldType(
+                        "value",
+                        self.string,
+                    ),
+                ),
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "items": {
+                    "properties": {
+                        "value": {
+                            "minLength": 1,
+                        },
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(`result`,",
+            predicate,
+        )
+
+        self.assertIn(
+            "length((__constraint_item_0001).`value`) < 1",
+            predicate,
+        )
+
+    # ==============================================
+    # RECURSIVE MAP VALIDATION
+    # ==============================================
+
+    def test_map_string_constraint(self):
+
+        data_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=self.string,
+        )
+
+        predicate = self.render(
+            {
+                "additionalProperties": {
+                    "minLength": 1,
+                },
+            },
+            data_type,
+        )
+
+        self.assertIn(
+            "exists(map_values(`result`),",
+            predicate,
+        )
+
+        self.assertIn(
+            "length(__constraint_item_0001) < 1",
+            predicate,
+        )
+
+    def test_map_of_arrays_constraint(self):
+
+        data_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=LogicalType(
+                name="array",
+                element_type=self.string,
+            ),
+        )
+
+        predicate = self.render(
+            {
+                "additionalProperties": {
+                    "items": {
+                        "maxLength": 50,
+                    },
+                },
+            },
+            data_type,
+        )
+
+        self.assertEqual(
+            predicate.count("exists("),
+            2,
+        )
+
+        self.assertIn(
+            "length(__constraint_item_0002) > 50",
+            predicate,
+        )
+
+    # ==============================================
+    # TARGET BUILDER INTEGRATION
+    # ==============================================
+
+    def test_min_length_obligation(self):
+
+        projection = self.build_projection(
+            "name",
+            {
+                "type": "string",
+                "minLength": 1,
+            },
+        )
+
+        obligations = [
+            check
+            for check in projection.target_runtime_checks
+            if check.kind == "target_string_constraints"
+        ]
+
+        self.assertEqual(
+            len(obligations),
+            1,
+        )
+
+        self.assertEqual(
+            obligations[0].details["constraints"][
+                "minLength"
+            ],
+            1,
+        )
+
+    def test_max_length_obligation(self):
+
+        projection = self.build_projection(
+            "name",
+            {
+                "type": "string",
+                "maxLength": 100,
+            },
+        )
+
+        check = self.get_constraint_check(
+            projection
+        )
+
+        self.assertIn(
+            "length(`result`) > 100",
+            check.predicate_sql,
+        )
+
+    def test_array_constraint_integration(self):
+
+        projection = self.build_projection(
+            "tags",
+            {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "minLength": 1,
+                },
+            },
+        )
+
+        check = self.get_constraint_check(
+            projection
+        )
+
+        self.assertIn(
+            "exists(`result`,",
+            check.predicate_sql,
+        )
+
+    def test_map_constraint_integration(self):
+
+        projection = self.build_projection(
+            "attributes",
+            {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "string",
+                    "maxLength": 100,
+                },
+            },
+        )
+
+        check = self.get_constraint_check(
+            projection
+        )
+
+        self.assertIn(
+            "map_values(`result`)",
+            check.predicate_sql,
+        )
+
+    def test_omitted_optional_constraint(self):
+
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "result": {
+                    "type": "string",
+                },
+                "optional": {
+                    "type": "string",
+                    "minLength": 1,
+                },
+            },
+            "required": ["result"],
+        }
+
+        projection = self.fixture.build_nodes(
+            [self.fixture.direct("name")],
+            target_schema=target_schema,
+        )
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        self.assertEqual(
+            plan.get_checks(
+                "#/properties/optional"
+            ),
+            (),
+        )
+
+    def test_existing_nullability_check_preserved(self):
+
+        projection = self.build_projection(
+            "name",
+            {
+                "type": "string",
+                "minLength": 1,
+            },
+        )
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        self.assertEqual(
+            {
+                check.kind
+                for check in plan.checks
+            },
+            {
+                "target_non_null",
+                "target_string_constraints",
+            },
+        )
+
+    def test_nullable_target_integration(self):
+
+        projection = self.build_projection(
+            "nickname",
+            {
+                "type": ["string", "null"],
+                "minLength": 1,
+            },
+        )
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        self.assertEqual(
+            {
+                check.kind
+                for check in plan.checks
+            },
+            {
+                "target_string_constraints",
+            },
+        )
+
+    def test_unsupported_constraint_still_rejected(self):
+
+        with self.assertRaises(
+            CompilationError
+        ):
+
+            self.build_projection(
+                "name",
+                {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[A-Z]+$",
+                },
+            )
+
+    # ==============================================
+    # SERIALIZATION AND CODE GENERATION
+    # ==============================================
+
+    def test_constraint_plan_serialization(self):
+
+        projection = self.build_projection(
+            "name",
+            {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+            },
+        )
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_generated_python_syntax(self):
+
+        projection = self.build_projection(
+            "name",
+            {
+                "type": "string",
+                "minLength": 1,
+            },
+        )
+
+        plan = render_runtime_validation(
+            projection
+        )
+
+        ast.parse(
+            plan.render_enforcement(),
+            mode="exec",
+        )
+
+    def test_recursive_render_determinism(self):
+
+        data_type = LogicalType(
+            name="array",
+            element_type=LogicalType(
+                name="array",
+                element_type=self.string,
+            ),
+        )
+
+        constraints = {
+            "items": {
+                "items": {
+                    "minLength": 1,
+                },
+            },
+        }
+
+        first = self.render(
+            constraints,
+            data_type,
+        )
+
+        second = self.render(
+            constraints,
+            data_type,
+        )
+
+        self.assertEqual(first, second)
 
 
 if __name__ == "__main__":

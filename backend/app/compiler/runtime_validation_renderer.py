@@ -37,6 +37,7 @@ SUPPORTED_TARGET_CHECKS = frozenset({
     "target_non_null",
     "target_finite_number",
     "target_recursive_type",
+    "target_string_constraints",
 })
 
 
@@ -153,6 +154,283 @@ def guard_non_null(
 # ==================================================
 # RECURSIVE TYPE VALIDATION
 # ==================================================
+
+
+class RecursiveStringConstraintValidator:
+    """
+    Render string-length invalidity predicates.
+
+    Supports constraints on strings nested inside
+    objects, arrays and maps.
+
+    Null values are handled independently by the
+    target nullability validator.
+    """
+
+    def __init__(self):
+
+        self._counter = 0
+
+    def _next_lambda(self) -> str:
+
+        self._counter += 1
+
+        return (
+            f"__constraint_item_{self._counter:04d}"
+        )
+
+    def render(
+        self,
+        *,
+        value: str,
+        constraints: Mapping,
+        data_type: LogicalType,
+    ) -> str:
+
+        self._counter = 0
+
+        if not isinstance(value, str) or not value:
+
+            raise validation_error(
+                "Constraint SQL value must be "
+                "a nonempty string."
+            )
+
+        if not isinstance(data_type, LogicalType):
+
+            raise validation_error(
+                "Constraint validation requires "
+                "a logical type."
+            )
+
+        return self._render(
+            value=value,
+            constraints=constraints,
+            data_type=data_type,
+        )
+
+    def _render(
+        self,
+        *,
+        value: str,
+        constraints: Mapping,
+        data_type: LogicalType,
+    ) -> str:
+
+        if not isinstance(constraints, Mapping):
+
+            raise validation_error(
+                "String constraints must be a mapping."
+            )
+
+        supported = {
+            "minLength",
+            "maxLength",
+            "properties",
+            "items",
+            "additionalProperties",
+        }
+
+        unsupported = set(constraints) - supported
+
+        if unsupported:
+
+            raise validation_error(
+                "Unsupported string constraint keys: "
+                + ", ".join(sorted(unsupported))
+            )
+
+        predicates = []
+
+        # ------------------------------------------
+        # SCALAR STRING CONSTRAINTS
+        # ------------------------------------------
+
+        for keyword, operator in (
+            ("minLength", "<"),
+            ("maxLength", ">"),
+        ):
+
+            if keyword not in constraints:
+                continue
+
+            limit = constraints[keyword]
+
+            if type(limit) is not int or limit < 0:
+
+                raise validation_error(
+                    f"Invalid {keyword}: expected "
+                    "a nonnegative integer."
+                )
+
+            if data_type.name == "null":
+                continue
+
+            if data_type.name in {
+                "date",
+                "timestamp",
+            }:
+
+                raise validation_error(
+                    "String-length constraints on "
+                    "temporal output require explicit "
+                    "JSON serialization semantics."
+                )
+
+            # JSON Schema string-length constraints
+            # apply only to string instances.
+
+            if data_type.name != "string":
+                continue
+
+            predicates.append(
+                f"(length({value}) "
+                f"{operator} {limit})"
+            )
+
+        if (
+            "minLength" in constraints
+            and "maxLength" in constraints
+            and constraints["minLength"]
+                > constraints["maxLength"]
+        ):
+
+            raise validation_error(
+                "minLength cannot exceed maxLength."
+            )
+
+        # ------------------------------------------
+        # NESTED OBJECT PROPERTIES
+        # ------------------------------------------
+
+        properties = constraints.get("properties")
+
+        if properties is not None:
+
+            if not isinstance(properties, Mapping):
+
+                raise validation_error(
+                    "Constraint properties must "
+                    "be a mapping."
+                )
+
+            if data_type.name == "object":
+
+                actual_fields = {
+                    field.name: field
+                    for field in data_type.fields
+                }
+
+                for name, child in properties.items():
+
+                    if name not in actual_fields:
+
+                        # Physically omitted optional
+                        # fields do not need validation.
+
+                        continue
+
+                    field = actual_fields[name]
+
+                    child_value = (
+                        f"({value})."
+                        f"{quote_identifier(name)}"
+                    )
+
+                    predicate = self._render(
+                        value=child_value,
+                        constraints=child,
+                        data_type=field.data_type,
+                    )
+
+                    if predicate != "FALSE":
+
+                        predicates.append(
+                            predicate
+                        )
+
+        # ------------------------------------------
+        # ARRAY ELEMENT CONSTRAINTS
+        # ------------------------------------------
+
+        items = constraints.get("items")
+
+        if (
+            items is not None
+            and data_type.name == "array"
+        ):
+
+            if data_type.element_type is None:
+
+                raise validation_error(
+                    "Array constraint validation "
+                    "requires an element type."
+                )
+
+            variable = self._next_lambda()
+
+            predicate = self._render(
+                value=variable,
+                constraints=items,
+                data_type=data_type.element_type,
+            )
+
+            if predicate != "FALSE":
+
+                predicates.append(
+                    f"exists({value}, "
+                    f"{variable} -> "
+                    f"coalesce(({predicate}), FALSE))"
+                )
+
+        # ------------------------------------------
+        # MAP VALUE CONSTRAINTS
+        # ------------------------------------------
+
+        additional = constraints.get(
+            "additionalProperties"
+        )
+
+        if (
+            additional is not None
+            and data_type.name == "map"
+        ):
+
+            if data_type.value_type is None:
+
+                raise validation_error(
+                    "Map constraint validation "
+                    "requires a value type."
+                )
+
+            variable = self._next_lambda()
+
+            predicate = self._render(
+                value=variable,
+                constraints=additional,
+                data_type=data_type.value_type,
+            )
+
+            if predicate != "FALSE":
+
+                predicates.append(
+                    f"exists(map_values({value}), "
+                    f"{variable} -> "
+                    f"coalesce(({predicate}), FALSE))"
+                )
+
+        # ------------------------------------------
+        # NULL-SAFE INVALIDITY PREDICATE
+        # ------------------------------------------
+
+        predicate = sql_or(
+            tuple(predicates)
+        )
+
+        return guard_non_null(
+            value,
+            predicate,
+        )
 
 
 class RecursiveTypeValidator:
@@ -1259,6 +1537,51 @@ class RuntimeValidationRenderer:
                 "Target validation failed: "
                 f"field '{pointer}' contains "
                 "NaN or infinity."
+            )
+
+        elif kind == "target_string_constraints":
+
+            details = obligation.details
+
+            if not isinstance(details, Mapping):
+
+                raise validation_error(
+                    "String constraint obligation "
+                    "requires validation details.",
+                    node_id=node_id,
+                    field_pointer=pointer,
+                )
+
+            constraints = details.get(
+                "constraints"
+            )
+
+            if not isinstance(constraints, Mapping):
+
+                raise validation_error(
+                    "String constraint obligation "
+                    "requires a constraint mapping.",
+                    node_id=node_id,
+                    field_pointer=pointer,
+                )
+
+            validator = (
+                RecursiveStringConstraintValidator()
+            )
+
+            predicate = validator.render(
+                value=value,
+                constraints=constraints,
+                data_type=item.expression_type,
+            )
+
+            if predicate == "FALSE":
+                return None
+
+            message = (
+                "Target validation failed: "
+                f"field '{pointer}' violates "
+                "string-length constraints."
             )
 
         elif kind == "target_recursive_type":

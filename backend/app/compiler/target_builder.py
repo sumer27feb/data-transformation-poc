@@ -1335,6 +1335,12 @@ class TargetBuilder:
             runtime_checks,
         )
 
+        self._plan_string_constraints(
+            item=item,
+            schema=resolved.schema,
+            checks=runtime_checks,
+        )
+
         return item
 
     # ==============================================
@@ -1628,6 +1634,104 @@ class TargetBuilder:
     # JSON SCHEMA CONSTRAINT BOUNDARY
     # ==============================================
 
+    def _collect_string_constraints(
+        self,
+        schema: Mapping[str, Any],
+    ) -> dict:
+        """
+        Collect supported string constraints recursively.
+
+        The resulting structure preserves the relative
+        location of constraints inside objects, arrays
+        and maps.
+        """
+
+        result = {}
+
+        for keyword in ("minLength", "maxLength"):
+
+            if keyword in schema:
+                result[keyword] = schema[keyword]
+
+        properties = schema.get("properties")
+
+        if isinstance(properties, Mapping):
+
+            children = {}
+
+            for name, child in properties.items():
+
+                if not isinstance(child, Mapping):
+                    continue
+
+                constraints = (
+                    self._collect_string_constraints(child)
+                )
+
+                if constraints:
+                    children[name] = constraints
+
+            if children:
+                result["properties"] = children
+
+        items = schema.get("items")
+
+        if isinstance(items, Mapping):
+
+            constraints = (
+                self._collect_string_constraints(items)
+            )
+
+            if constraints:
+                result["items"] = constraints
+
+        additional = schema.get("additionalProperties")
+
+        if isinstance(additional, Mapping):
+
+            constraints = (
+                self._collect_string_constraints(additional)
+            )
+
+            if constraints:
+                result["additionalProperties"] = constraints
+
+        return result
+
+    def _plan_string_constraints(
+        self,
+        *,
+        item: TargetField,
+        schema: Mapping[str, Any],
+        checks: list[TargetRuntimeCheck],
+    ) -> None:
+        """
+        Plan string-length validation for a populated
+        target field.
+
+        Unmapped optional fields do not generate
+        runtime obligations.
+        """
+
+        constraints = (
+            self._collect_string_constraints(schema)
+        )
+
+        if not constraints:
+            return
+
+        checks.append(
+            TargetRuntimeCheck(
+                kind="target_string_constraints",
+                field_pointer=item.pointer,
+                data_type=item.declared_type,
+                node_id=item.node_id,
+                details={
+                    "constraints": constraints,
+                },
+            )
+        )
+
     def _validate_supported_constraints(
         self,
         schema: Mapping[str, Any],
@@ -1655,6 +1759,7 @@ class TargetBuilder:
             unsupported = sorted(
                 self.ADDITIONAL_CONSTRAINT_KEYWORDS
                 .intersection(current.keys())
+                .difference({"minLength", "maxLength"})
             )
 
             if unsupported:
@@ -1662,6 +1767,30 @@ class TargetBuilder:
                     "Target schema contains unsupported "
                     "runtime validation constraints: "
                     + ", ".join(unsupported),
+                    field_pointer=location,
+                )
+
+            for keyword in ("minLength", "maxLength"):
+
+                if keyword not in current:
+                    continue
+
+                limit = current[keyword]
+
+                if type(limit) is not int or limit < 0:
+                    raise target_error(
+                        f"Invalid {keyword}: expected "
+                        "a nonnegative integer.",
+                        field_pointer=location,
+                    )
+
+            if (
+                "minLength" in current
+                and "maxLength" in current
+                and current["minLength"] > current["maxLength"]
+            ):
+                raise target_error(
+                    "minLength cannot exceed maxLength.",
                     field_pointer=location,
                 )
 
