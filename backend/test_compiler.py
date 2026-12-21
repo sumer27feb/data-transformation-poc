@@ -17176,6 +17176,3801 @@ class TestHandlerDispatcher(unittest.TestCase):
         )
 
 
+# ==================================================
+# STAGE 2B - TRANSFORMATION HANDLER TESTS
+# ==================================================
+
+from app.compiler.handlers.basic import BASIC_HANDLERS
+from app.compiler.handlers.string import STRING_HANDLERS
+from app.compiler.handlers.datetime import DATETIME_HANDLERS
+from app.compiler.handlers.numeric import NUMERIC_HANDLERS
+from app.compiler.handlers.logical import LOGICAL_HANDLERS
+from app.compiler.handlers.array import ARRAY_HANDLERS
+from app.compiler.handlers.structural import STRUCTURAL_HANDLERS
+
+
+class TestTransformationHandlers(unittest.TestCase):
+
+    def setUp(self):
+        self.fixture = TestHandlerBase()
+        self.fixture.setUp()
+        self.semantic = self.fixture.fixture
+
+        self.groups = {
+            "basic": BASIC_HANDLERS,
+            "string": STRING_HANDLERS,
+            "datetime": DATETIME_HANDLERS,
+            "numeric": NUMERIC_HANDLERS,
+            "logical": LOGICAL_HANDLERS,
+            "array": ARRAY_HANDLERS,
+            "structural": STRUCTURAL_HANDLERS,
+        }
+
+        self.dispatcher = HandlerDispatcher()
+
+        for handlers in self.groups.values():
+            self.dispatcher.register_many(handlers)
+
+        node = self.semantic.node(
+            "basic.direct",
+            bindings={"value": [self.source("name")]},
+        )
+
+        self.compilation_context = (
+            self.semantic.make_context([node])
+        )
+
+        self.dispatcher.seal(self.compilation_context)
+
+    # ==============================================
+    # SHARED HELPERS
+    # ==============================================
+
+    def source(self, name, metadata=None):
+        return self.semantic.source(name, metadata)
+
+    def literal(self, value, metadata=None):
+        return self.semantic.literal(value, metadata)
+
+    def reference(self, node_id):
+        return self.semantic.reference(node_id)
+
+    def compile_operation(
+        self,
+        operation,
+        bindings=None,
+        parameters=None,
+        *,
+        target_schema=None,
+        previous_nodes=None,
+        error_policy=None,
+        null_policy=None,
+    ):
+        previous_nodes = list(previous_nodes or [])
+
+        node = self.semantic.node(
+            operation,
+            bindings=bindings or {},
+            parameters=parameters or {},
+            node_id="result_node",
+            error_policy=error_policy,
+            null_policy=null_policy,
+        )
+
+        if target_schema is None:
+            target_schema = {"type": "string"}
+
+        context = self.fixture.make_context(
+            previous_nodes + [node],
+            target_schema=self.semantic.target_of(
+                target_schema
+            ),
+            node_id="result_node",
+        )
+
+        result = self.dispatcher.dispatch(context)
+
+        self.assertIsInstance(result, HandlerResult)
+        self.assertTrue(
+            ir.same_type_shape(
+                result.data_type,
+                context.output_type,
+            )
+        )
+
+        # Independently validate the handler contract.
+        validate_handler_result(context, result)
+
+        # Verify that the IR can be serialized.
+        json.dumps(result.to_dict(), allow_nan=False)
+
+        return result
+
+    def assert_function(self, result, name):
+        functions = [
+            expression.function
+            for expression in ir.walk_expression(
+                result.expression
+            )
+            if isinstance(expression, ir.FunctionExpression)
+        ]
+
+        self.assertIn(name, functions)
+
+    def assert_operator(self, result, operator):
+        operators = [
+            expression.operator
+            for expression in ir.walk_expression(
+                result.expression
+            )
+            if isinstance(expression, ir.BinaryExpression)
+        ]
+
+        self.assertIn(operator, operators)
+
+    def assert_kind(self, result, expression_class):
+        self.assertTrue(
+            any(
+                isinstance(expression, expression_class)
+                for expression in ir.walk_expression(
+                    result.expression
+                )
+            )
+        )
+
+    def string_operation(
+        self, operation, function_name, parameters=None
+    ):
+        result = self.compile_operation(
+            operation,
+            {"value": [self.source("name")]},
+            parameters,
+        )
+
+        self.assert_function(result, function_name)
+        return result
+
+    def nullable(self, kind):
+        return {"type": [kind, "null"]}
+
+    def array_schema(self, item_type, nullable=False):
+        return {
+            "type": ["array", "null"] if nullable else "array",
+            "items": {"type": item_type},
+        }
+
+    def date_schema(self, nullable=False):
+        return {
+            "type": ["string", "null"] if nullable else "string",
+            "format": "date",
+        }
+
+    def timestamp_schema(self, nullable=False):
+        return {
+            "type": ["string", "null"] if nullable else "string",
+            "format": "date-time",
+        }
+
+    def date_node(self, node_id="parsed_date"):
+        return self.semantic.node(
+            "datetime.parse_date",
+            bindings={"value": [self.source("date_text")]},
+            parameters={"format": "yyyy-MM-dd"},
+            node_id=node_id,
+            target=None,
+        )
+
+    # ==============================================
+    # 01 - REGISTRY COVERAGE
+    # ==============================================
+
+    def test_all_81_handlers_registered(self):
+        self.assertEqual(self.dispatcher.handler_count, 81)
+
+    def test_exact_registry_coverage(self):
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(report.operation_count, 81)
+        self.assertEqual(report.implemented_handler_count, 81)
+        self.assertEqual(report.missing_handler_count, 0)
+        self.assertEqual(report.extra_handler_count, 0)
+        self.assertEqual(report.coverage_percentage, 100.0)
+        self.assertTrue(report.is_exact_match)
+
+    def test_dispatcher_is_sealed(self):
+        self.assertTrue(self.dispatcher.is_sealed)
+
+    def test_category_counts(self):
+        expected = {
+            "basic": 5,
+            "string": 16,
+            "datetime": 12,
+            "numeric": 13,
+            "logical": 19,
+            "array": 10,
+            "structural": 6,
+        }
+
+        self.assertEqual(
+            {
+                category: len(handlers)
+                for category, handlers in self.groups.items()
+            },
+            expected,
+        )
+
+    def test_all_handlers_callable(self):
+        for category, handlers in self.groups.items():
+            for handler_id, handler in handlers.items():
+                with self.subTest(handler=handler_id):
+                    self.assertTrue(callable(handler))
+                    self.assertTrue(
+                        handler_id.startswith(category + ".")
+                    )
+
+    def test_no_duplicate_handler_ids(self):
+        ids = [
+            handler_id
+            for handlers in self.groups.values()
+            for handler_id in handlers
+        ]
+
+        self.assertEqual(len(ids), len(set(ids)))
+
+    # ==============================================
+    # 02 - BASIC TRANSFORMATIONS (5)
+    # ==============================================
+
+    def test_basic_direct(self):
+        result = self.compile_operation(
+            "basic.direct",
+            {"value": [self.source("name")]},
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.ColumnExpression
+        )
+        self.assertEqual(result.expression.path, ("name",))
+
+    def test_basic_cast(self):
+        result = self.compile_operation(
+            "basic.cast",
+            {"value": [self.source("name")]},
+            {"target_type": {"type": "long"}},
+            target_schema={"type": "integer"},
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.CastExpression
+        )
+        self.assertEqual(
+            result.expression.mode, ir.CastMode.STRICT
+        )
+
+    def test_basic_cast_return_null(self):
+        result = self.compile_operation(
+            "basic.cast",
+            {"value": [self.source("name")]},
+            {"target_type": {"type": "long"}},
+            target_schema=self.nullable("integer"),
+            error_policy="return_null",
+        )
+
+        self.assertEqual(
+            result.expression.mode, ir.CastMode.SAFE
+        )
+        self.assertTrue(result.data_type.nullable)
+
+    def test_basic_constant(self):
+        result = self.compile_operation(
+            "basic.constant",
+            parameters={
+                "value": "ACTIVE",
+                "value_type": {"type": "string"},
+            },
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.LiteralExpression
+        )
+        self.assertEqual(result.expression.value, "ACTIVE")
+
+    def test_basic_default(self):
+        result = self.compile_operation(
+            "basic.default",
+            {
+                "value": [self.source("nickname")],
+                "fallback": [self.literal("Unknown")],
+            },
+        )
+
+        self.assert_function(result, "coalesce")
+        self.assertFalse(result.data_type.nullable)
+
+    def test_basic_coalesce(self):
+        result = self.compile_operation(
+            "basic.coalesce",
+            {
+                "values": [
+                    self.source("nickname"),
+                    self.source("name"),
+                    self.literal("Unknown"),
+                ]
+            },
+        )
+
+        self.assert_function(result, "coalesce")
+        self.assertEqual(len(result.expression.arguments), 3)
+
+    # ==============================================
+    # 03 - STRING TRANSFORMATIONS (16)
+    # ==============================================
+
+    def test_string_concat(self):
+        result = self.compile_operation(
+            "string.concat",
+            {
+                "values": [
+                    self.source("name"),
+                    self.literal("Smith"),
+                ]
+            },
+            {"delimiter": " "},
+        )
+
+        self.assert_function(result, "concat_ws")
+        self.assertEqual(
+            result.expression.arguments[0].value, " "
+        )
+        self.assertEqual(len(result.expression.arguments), 3)
+
+    def test_string_split(self):
+        result = self.compile_operation(
+            "string.split",
+            {"value": [self.source("name")]},
+            {"delimiter": ".", "limit": -1},
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assert_function(result, "split")
+        self.assertEqual(
+            result.expression.arguments[1].value,
+            r"\Q.\E",
+        )
+
+    def test_string_upper(self):
+        self.string_operation("string.upper", "upper")
+
+    def test_string_lower(self):
+        self.string_operation("string.lower", "lower")
+
+    def test_string_title(self):
+        self.string_operation("string.title", "initcap")
+
+    def test_string_trim(self):
+        self.string_operation("string.trim", "trim")
+
+    def test_string_ltrim(self):
+        self.string_operation("string.ltrim", "ltrim")
+
+    def test_string_rtrim(self):
+        self.string_operation("string.rtrim", "rtrim")
+
+    def test_string_replace(self):
+        result = self.string_operation(
+            "string.replace",
+            "replace",
+            {"search": "a", "replacement": "b"},
+        )
+
+        self.assertIsInstance(
+            result.expression.arguments[1],
+            ir.LiteralExpression,
+        )
+        self.assertEqual(
+            result.expression.arguments[1].value, "a"
+        )
+        self.assertEqual(
+            result.expression.arguments[2].value, "b"
+        )
+
+    def test_string_substring(self):
+        result = self.string_operation(
+            "string.substring",
+            "substring",
+            {"start": 1, "length": 3},
+        )
+
+        self.assertEqual(
+            result.expression.arguments[1].value, 1
+        )
+        self.assertEqual(
+            result.expression.arguments[2].value, 3
+        )
+
+    def test_string_lpad(self):
+        self.string_operation(
+            "string.lpad",
+            "lpad",
+            {"length": 10, "pad": "0"},
+        )
+
+    def test_string_rpad(self):
+        self.string_operation(
+            "string.rpad",
+            "rpad",
+            {"length": 10, "pad": " "},
+        )
+
+    def test_string_length(self):
+        result = self.compile_operation(
+            "string.length",
+            {"value": [self.source("name")]},
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, "length")
+
+    def test_string_regex_extract(self):
+        result = self.string_operation(
+            "string.regex_extract",
+            "regexp_extract",
+            {"pattern": r"([A-Za-z]+)", "group": 1},
+        )
+
+        self.assertEqual(
+            result.expression.arguments[2].value, 1
+        )
+
+    def test_string_regex_replace(self):
+        self.string_operation(
+            "string.regex_replace",
+            "regexp_replace",
+            {"pattern": r"\s+", "replacement": "_"},
+        )
+
+    def test_string_reverse(self):
+        self.string_operation("string.reverse", "reverse")
+
+    # ==============================================
+    # 04 - DATETIME TRANSFORMATIONS (12)
+    # ==============================================
+
+    def test_datetime_parse_date(self):
+        result = self.compile_operation(
+            "datetime.parse_date",
+            {"value": [self.source("date_text")]},
+            {"format": "yyyy-MM-dd"},
+            target_schema=self.date_schema(),
+        )
+
+        self.assert_function(result, "to_date")
+        self.assert_kind(result, ir.FailureExpression)
+
+    def test_datetime_parse_date_return_null(self):
+        result = self.compile_operation(
+            "datetime.parse_date",
+            {"value": [self.source("date_text")]},
+            {"format": "yyyy-MM-dd"},
+            target_schema=self.date_schema(nullable=True),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "try_to_timestamp")
+        self.assertTrue(result.data_type.nullable)
+
+    def test_datetime_parse_timestamp(self):
+        result = self.compile_operation(
+            "datetime.parse_timestamp",
+            {"value": [self.source("name")]},
+            {"format": "yyyy-MM-dd HH:mm:ss"},
+            target_schema=self.timestamp_schema(),
+        )
+
+        self.assert_function(result, "to_timestamp")
+        self.assert_kind(result, ir.FailureExpression)
+
+    def test_datetime_parse_timestamp_return_null(self):
+        result = self.compile_operation(
+            "datetime.parse_timestamp",
+            {"value": [self.source("name")]},
+            {"format": "yyyy-MM-dd HH:mm:ss"},
+            target_schema=self.timestamp_schema(nullable=True),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "try_to_timestamp")
+        self.assertTrue(result.data_type.nullable)
+
+    def test_datetime_format(self):
+        result = self.compile_operation(
+            "datetime.format",
+            {"value": [self.reference("parsed_date")]},
+            {"format": "dd/MM/yyyy"},
+            previous_nodes=[self.date_node()],
+        )
+
+        self.assert_function(result, "date_format")
+        self.assertEqual(
+            ir.get_node_references(result.expression),
+            ("parsed_date",),
+        )
+
+    def test_datetime_reformat(self):
+        result = self.compile_operation(
+            "datetime.reformat",
+            {"value": [self.source("date_text")]},
+            {
+                "input_format": "yyyy-MM-dd",
+                "output_format": "dd/MM/yyyy",
+            },
+        )
+
+        self.assert_function(result, "date_format")
+        self.assert_function(result, "to_date")
+
+    def test_datetime_reformat_return_null(self):
+        result = self.compile_operation(
+            "datetime.reformat",
+            {"value": [self.source("date_text")]},
+            {
+                "input_format": "yyyy-MM-dd",
+                "output_format": "dd/MM/yyyy",
+            },
+            target_schema=self.nullable("string"),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "try_to_timestamp")
+        self.assert_function(result, "date_format")
+
+    def datetime_extract(self, operation, function_name):
+        result = self.compile_operation(
+            operation,
+            {"value": [self.reference("parsed_date")]},
+            previous_nodes=[self.date_node()],
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, function_name)
+
+    def test_datetime_year(self):
+        self.datetime_extract("datetime.year", "year")
+
+    def test_datetime_month(self):
+        self.datetime_extract("datetime.month", "month")
+
+    def test_datetime_day(self):
+        self.datetime_extract("datetime.day", "dayofmonth")
+
+    def datetime_shift(self, operation, function_name):
+        result = self.compile_operation(
+            operation,
+            {
+                "date": [self.reference("parsed_date")],
+                "days": [self.literal(7)],
+            },
+            previous_nodes=[self.date_node()],
+            target_schema=self.date_schema(),
+        )
+
+        self.assert_function(result, function_name)
+
+    def test_datetime_add_days(self):
+        self.datetime_shift(
+            "datetime.add_days", "date_add"
+        )
+
+    def test_datetime_subtract_days(self):
+        self.datetime_shift(
+            "datetime.subtract_days", "date_sub"
+        )
+
+    def test_datetime_difference(self):
+        result = self.compile_operation(
+            "datetime.difference",
+            {
+                "end": [self.reference("end_date")],
+                "start": [self.reference("start_date")],
+            },
+            previous_nodes=[
+                self.date_node("start_date"),
+                self.date_node("end_date"),
+            ],
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, "datediff")
+
+    def test_datetime_current_date(self):
+        result = self.compile_operation(
+            "datetime.current_date",
+            target_schema=self.date_schema(),
+        )
+
+        self.assert_function(result, "current_date")
+        self.assertEqual(result.expression.arguments, ())
+
+    def test_datetime_current_timestamp(self):
+        result = self.compile_operation(
+            "datetime.current_timestamp",
+            target_schema=self.timestamp_schema(),
+        )
+
+        self.assert_function(result, "current_timestamp")
+
+    # ==============================================
+    # 05 - NUMERIC TRANSFORMATIONS (13)
+    # ==============================================
+
+    def numeric_binary(
+        self,
+        operation,
+        *,
+        target_schema=None,
+        error_policy=None,
+    ):
+        return self.compile_operation(
+            operation,
+            {
+                "left": [self.source("age")],
+                "right": [self.literal(2)],
+            },
+            target_schema=target_schema or {"type": "integer"},
+            error_policy=error_policy,
+        )
+
+    def test_numeric_add(self):
+        result = self.numeric_binary("numeric.add")
+        self.assert_operator(result, ir.BinaryOperator.ADD)
+
+    def test_numeric_subtract(self):
+        result = self.numeric_binary("numeric.subtract")
+        self.assert_operator(result, ir.BinaryOperator.SUBTRACT)
+
+    def test_numeric_multiply(self):
+        result = self.numeric_binary("numeric.multiply")
+        self.assert_operator(result, ir.BinaryOperator.MULTIPLY)
+
+    def test_numeric_divide(self):
+        result = self.numeric_binary(
+            "numeric.divide",
+            target_schema=self.nullable("number"),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "try_divide")
+        self.assertTrue(result.data_type.nullable)
+
+    def test_numeric_modulo(self):
+        result = self.numeric_binary("numeric.modulo")
+        self.assert_operator(result, ir.BinaryOperator.MODULO)
+
+    def numeric_unary(
+        self,
+        operation,
+        function_name,
+        *,
+        field="age",
+        parameters=None,
+        target_schema=None,
+    ):
+        result = self.compile_operation(
+            operation,
+            {"value": [self.source(field)]},
+            parameters,
+            target_schema=target_schema or {"type": "integer"},
+        )
+
+        self.assert_function(result, function_name)
+        return result
+
+    def test_numeric_round(self):
+        self.numeric_unary(
+            "numeric.round",
+            "round",
+            field="amount",
+            parameters={"scale": 2},
+            target_schema=self.nullable("number"),
+        )
+
+    def test_numeric_abs(self):
+        self.numeric_unary("numeric.abs", "abs")
+
+    def test_numeric_ceil(self):
+        self.numeric_unary(
+            "numeric.ceil",
+            "ceil",
+            field="amount",
+            target_schema=self.nullable("integer"),
+        )
+
+    def test_numeric_floor(self):
+        self.numeric_unary(
+            "numeric.floor",
+            "floor",
+            field="amount",
+            target_schema=self.nullable("integer"),
+        )
+
+    def test_numeric_power(self):
+        result = self.numeric_binary(
+            "numeric.power",
+            target_schema={"type": "number"},
+        )
+
+        self.assert_function(result, "pow")
+
+    def test_numeric_sqrt(self):
+        self.numeric_unary(
+            "numeric.sqrt",
+            "sqrt",
+            target_schema=self.nullable("number"),
+        )
+
+    def test_numeric_min(self):
+        result = self.compile_operation(
+            "numeric.min",
+            {
+                "values": [
+                    self.source("age"),
+                    self.literal(18),
+                ]
+            },
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, "least")
+
+    def test_numeric_max(self):
+        result = self.compile_operation(
+            "numeric.max",
+            {
+                "values": [
+                    self.source("age"),
+                    self.literal(18),
+                ]
+            },
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, "greatest")
+
+    # ==============================================
+    # 06 - LOGICAL TRANSFORMATIONS (19)
+    # ==============================================
+
+    def test_logical_if_else(self):
+        result = self.compile_operation(
+            "logical.if_else",
+            {
+                "condition": [self.source("active")],
+                "true_value": [self.literal("ACTIVE")],
+                "false_value": [self.literal("INACTIVE")],
+            },
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.ConditionalExpression
+        )
+        self.assertEqual(
+            result.expression.branches[0].value.value,
+            "ACTIVE",
+        )
+        self.assertEqual(
+            result.expression.otherwise.value,
+            "INACTIVE",
+        )
+
+    def test_logical_value_map(self):
+        result = self.compile_operation(
+            "logical.value_map",
+            {"value": [self.source("name")]},
+            {
+                "entries": [
+                    {"key": "A", "value": "Active"},
+                    {"key": "I", "value": "Inactive"},
+                ],
+                "output_type": {"type": "string"},
+                "fallback": "Unknown",
+            },
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.ConditionalExpression
+        )
+        self.assertEqual(len(result.expression.branches), 2)
+        self.assert_function(result, "eqNullSafe")
+
+    def logical_compare(self, operation, operator):
+        result = self.compile_operation(
+            operation,
+            {
+                "left": [self.source("age")],
+                "right": [self.literal(18)],
+            },
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_operator(result, operator)
+
+    def test_logical_eq(self):
+        self.logical_compare(
+            "logical.eq", ir.BinaryOperator.EQUAL
+        )
+
+    def test_logical_ne(self):
+        self.logical_compare(
+            "logical.ne", ir.BinaryOperator.NOT_EQUAL
+        )
+
+    def test_logical_gt(self):
+        self.logical_compare(
+            "logical.gt", ir.BinaryOperator.GREATER_THAN
+        )
+
+    def test_logical_lt(self):
+        self.logical_compare(
+            "logical.lt", ir.BinaryOperator.LESS_THAN
+        )
+
+    def test_logical_gte(self):
+        self.logical_compare(
+            "logical.gte",
+            ir.BinaryOperator.GREATER_THAN_OR_EQUAL,
+        )
+
+    def test_logical_lte(self):
+        self.logical_compare(
+            "logical.lte",
+            ir.BinaryOperator.LESS_THAN_OR_EQUAL,
+        )
+
+    def test_logical_between(self):
+        result = self.compile_operation(
+            "logical.between",
+            {
+                "value": [self.source("age")],
+                "lower": [self.literal(18)],
+                "upper": [self.literal(65)],
+            },
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, "between")
+        self.assertIsNotNone(result.expression.receiver)
+
+    def logical_pattern(self, operation, function_name):
+        result = self.compile_operation(
+            operation,
+            {"value": [self.source("name")]},
+            {"pattern": "A"},
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, function_name)
+
+    def test_logical_contains(self):
+        self.logical_pattern(
+            "logical.contains", "contains"
+        )
+
+    def test_logical_starts(self):
+        self.logical_pattern(
+            "logical.starts", "startswith"
+        )
+
+    def test_logical_ends(self):
+        self.logical_pattern(
+            "logical.ends", "endswith"
+        )
+
+    def test_logical_regex(self):
+        self.logical_pattern("logical.regex", "rlike")
+
+    def test_logical_in(self):
+        result = self.compile_operation(
+            "logical.in",
+            {"value": [self.source("name")]},
+            {"values": ["Alice", "Bob"]},
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, "isin")
+        self.assertEqual(len(result.expression.arguments), 2)
+
+    def test_logical_is_null(self):
+        result = self.compile_operation(
+            "logical.is_null",
+            {"value": [self.source("nickname")]},
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, "isNull")
+        self.assertFalse(result.data_type.nullable)
+
+    def test_logical_is_not_null(self):
+        result = self.compile_operation(
+            "logical.is_not_null",
+            {"value": [self.source("nickname")]},
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, "isNotNull")
+
+    def logical_boolean(self, operation, operator):
+        result = self.compile_operation(
+            operation,
+            {
+                "left": [self.source("active")],
+                "right": [self.literal(True)],
+            },
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_operator(result, operator)
+
+    def test_logical_and(self):
+        self.logical_boolean(
+            "logical.and", ir.BinaryOperator.AND
+        )
+
+    def test_logical_or(self):
+        self.logical_boolean(
+            "logical.or", ir.BinaryOperator.OR
+        )
+
+    def test_logical_not(self):
+        result = self.compile_operation(
+            "logical.not",
+            {"value": [self.source("active")]},
+            target_schema={"type": "boolean"},
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.UnaryExpression
+        )
+        self.assertEqual(
+            result.expression.operator,
+            ir.UnaryOperator.NOT,
+        )
+
+    # ==============================================
+    # 07 - ARRAY TRANSFORMATIONS (10)
+    # ==============================================
+
+    def test_array_construct(self):
+        result = self.compile_operation(
+            "array.construct",
+            {
+                "values": [
+                    self.source("name"),
+                    self.literal("Unknown"),
+                ]
+            },
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.ArrayExpression
+        )
+        self.assertEqual(len(result.expression.elements), 2)
+
+    def test_array_extract(self):
+        result = self.compile_operation(
+            "array.extract",
+            {
+                "value": [self.source("tags")],
+                "index": [self.literal(0)],
+            },
+            target_schema=self.nullable("string"),
+        )
+
+        self.assert_function(result, "get")
+        self.assertEqual(
+            result.expression.arguments[1].value, 0
+        )
+
+    def test_array_length(self):
+        result = self.compile_operation(
+            "array.length",
+            {"value": [self.source("tags")]},
+            target_schema={"type": "integer"},
+        )
+
+        self.assert_function(result, "array_size")
+
+    def test_array_merge(self):
+        result = self.compile_operation(
+            "array.merge",
+            {
+                "values": [
+                    self.source("tags"),
+                    self.literal(["new"]),
+                ]
+            },
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assert_function(result, "concat")
+
+    def array_unary(self, operation, function_name):
+        result = self.compile_operation(
+            operation,
+            {"value": [self.source("tags")]},
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assert_function(result, function_name)
+
+    def test_array_distinct(self):
+        self.array_unary(
+            "array.distinct", "array_distinct"
+        )
+
+    def test_array_sort(self):
+        self.array_unary("array.sort", "array_sort")
+
+    def test_array_reverse(self):
+        self.array_unary("array.reverse", "reverse")
+
+    def test_array_join(self):
+        result = self.compile_operation(
+            "array.join",
+            {"value": [self.source("tags")]},
+            {"delimiter": ","},
+        )
+
+        self.assert_function(result, "array_join")
+
+    def test_array_flatten(self):
+        result = self.compile_operation(
+            "array.flatten",
+            {"value": [self.source("matrix")]},
+            target_schema=self.array_schema("integer"),
+        )
+
+        self.assert_function(result, "flatten")
+
+    def test_array_contains(self):
+        result = self.compile_operation(
+            "array.contains",
+            {
+                "value": [self.source("tags")],
+                "element": [self.literal("active")],
+            },
+            target_schema={"type": "boolean"},
+        )
+
+        self.assert_function(result, "array_contains")
+
+    # ==============================================
+    # 08 - STRUCTURAL TRANSFORMATIONS (6)
+    # ==============================================
+
+    def test_structural_object(self):
+        context = self.fixture.make_object_context()
+        result = self.dispatcher.dispatch(context)
+
+        self.assertIsInstance(
+            result.expression, ir.StructExpression
+        )
+
+        self.assertEqual(
+            tuple(
+                field.name
+                for field in result.expression.fields
+            ),
+            ("fullName", "age"),
+        )
+
+    def test_structural_field(self):
+        result = self.compile_operation(
+            "structural.field",
+            {"value": [self.source("details")]},
+            {"path": ["city"]},
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.FieldExpression
+        )
+        self.assertEqual(
+            result.expression.field_name, "city"
+        )
+
+    def test_structural_map(self):
+        result = self.compile_operation(
+            "structural.map",
+            {
+                "keys": [
+                    self.literal("name"),
+                    self.literal("status"),
+                ],
+                "values": [
+                    self.source("name"),
+                    self.literal("ACTIVE"),
+                ],
+            },
+            target_schema={
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            },
+        )
+
+        self.assertIsInstance(
+            result.expression, ir.MapExpression
+        )
+        self.assertEqual(len(result.expression.entries), 2)
+
+    def test_structural_map_value(self):
+        result = self.compile_operation(
+            "structural.map_value",
+            {
+                "value": [self.source("attributes")],
+                "key": [self.literal("status")],
+            },
+            target_schema=self.nullable("string"),
+        )
+
+        self.assert_function(result, "element_at")
+
+    def test_structural_parse_json(self):
+        result = self.compile_operation(
+            "structural.parse_json",
+            {"value": [self.source("name")]},
+            {
+                "schema": {
+                    "type": "array",
+                    "parameters": {
+                        "element_type": {"type": "string"},
+                        "contains_null": False,
+                    },
+                }
+            },
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assert_function(result, "from_json")
+
+        self.assertIsInstance(
+            result.expression.arguments[1],
+            ir.SchemaArgument,
+        )
+
+        self.assertEqual(
+            result.expression.arguments[2].value["mode"],
+            "FAILFAST",
+        )
+
+    def test_structural_parse_json_return_null(self):
+        result = self.compile_operation(
+            "structural.parse_json",
+            {"value": [self.source("name")]},
+            {
+                "schema": {
+                    "type": "array",
+                    "parameters": {
+                        "element_type": {"type": "string"},
+                        "contains_null": False,
+                    },
+                }
+            },
+            target_schema=self.array_schema(
+                "string", nullable=True
+            ),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "from_json")
+        self.assert_kind(result, ir.ConditionalExpression)
+        self.assert_kind(result, ir.FieldExpression)
+        self.assertTrue(result.data_type.nullable)
+
+    def test_structural_serialize_json(self):
+        result = self.compile_operation(
+            "structural.serialize_json",
+            {"value": [self.source("tags")]},
+            {"ignore_null_fields": False},
+        )
+
+        self.assert_function(result, "to_json")
+        self.assertEqual(
+            result.expression.arguments[1]
+            .value["ignoreNullFields"],
+            "false",
+        )
+
+    # ==============================================
+    # 09 - ADDITIONAL EDGE CASES
+    # ==============================================
+
+    def test_constant_null(self):
+        result = self.compile_operation(
+            "basic.constant",
+            parameters={
+                "value": None,
+                "value_type": {
+                    "type": "string",
+                    "nullable": True,
+                },
+            },
+            target_schema=self.nullable("string"),
+        )
+
+        self.assertIsNone(result.expression.value)
+        self.assertTrue(result.data_type.nullable)
+
+    def test_constant_array(self):
+        result = self.compile_operation(
+            "basic.constant",
+            parameters={
+                "value": ["a", "b"],
+                "value_type": {
+                    "type": "array",
+                    "parameters": {
+                        "element_type": {"type": "string"},
+                        "contains_null": False,
+                    },
+                },
+            },
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assertEqual(result.expression.value, ("a", "b"))
+
+    def test_split_regex_metacharacter(self):
+        result = self.compile_operation(
+            "string.split",
+            {"value": [self.source("name")]},
+            {"delimiter": "|"},
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assertEqual(
+            result.expression.arguments[1].value,
+            r"\Q|\E",
+        )
+
+    def test_split_embedded_java_quote_terminator(self):
+        result = self.compile_operation(
+            "string.split",
+            {"value": [self.source("name")]},
+            {"delimiter": r"\E"},
+            target_schema=self.array_schema("string"),
+        )
+
+        self.assertEqual(
+            result.expression.arguments[1].value,
+            r"\Q\E\\E\Q\E",
+        )
+
+    def test_substring_zero_length(self):
+        result = self.string_operation(
+            "string.substring",
+            "substring",
+            {"start": 1, "length": 0},
+        )
+
+        self.assertEqual(
+            result.expression.arguments[2].value, 0
+        )
+
+    def test_numeric_division_by_zero_expression(self):
+        result = self.compile_operation(
+            "numeric.divide",
+            {
+                "left": [self.source("age")],
+                "right": [self.literal(0)],
+            },
+            target_schema=self.nullable("number"),
+            error_policy="return_null",
+        )
+
+        self.assert_function(result, "try_divide")
+
+    def test_numeric_nonfinite_guard(self):
+        result = self.numeric_binary(
+            "numeric.power",
+            target_schema={"type": "number"},
+        )
+
+        self.assert_function(result, "isnan")
+        self.assert_kind(result, ir.ConditionalExpression)
+        self.assert_kind(result, ir.FailureExpression)
+
+    def test_array_negative_index_expression(self):
+        result = self.compile_operation(
+            "array.extract",
+            {
+                "value": [self.source("tags")],
+                "index": [self.literal(-1)],
+            },
+            target_schema=self.nullable("string"),
+        )
+
+        self.assert_function(result, "get")
+
+    def test_array_join_with_null_replacement(self):
+        result = self.compile_operation(
+            "array.join",
+            {"value": [self.source("nullable_tags")]},
+            {
+                "delimiter": ",",
+                "null_replacement": "UNKNOWN",
+            },
+            target_schema=self.nullable("string"),
+        )
+
+        self.assertEqual(
+            result.expression.arguments[2].value,
+            "UNKNOWN",
+        )
+
+    def test_serialize_json_ignore_null_fields(self):
+        result = self.compile_operation(
+            "structural.serialize_json",
+            {"value": [self.source("tags")]},
+            {"ignore_null_fields": True},
+        )
+
+        self.assertEqual(
+            result.expression.arguments[1]
+            .value["ignoreNullFields"],
+            "true",
+        )
+
+    # ==============================================
+    # 10 - INTEGRATION AND DETERMINISM
+    # ==============================================
+
+    def test_chained_string_transformations(self):
+        trim_node = self.semantic.node(
+            "string.trim",
+            bindings={"value": [self.source("name")]},
+            node_id="trimmed",
+            target=None,
+        )
+
+        result = self.compile_operation(
+            "string.upper",
+            {"value": [self.reference("trimmed")]},
+            previous_nodes=[trim_node],
+        )
+
+        self.assert_function(result, "upper")
+        self.assertEqual(
+            ir.get_node_references(result.expression),
+            ("trimmed",),
+        )
+
+    def test_shared_node_reference(self):
+        trim_node = self.semantic.node(
+            "string.trim",
+            bindings={"value": [self.source("name")]},
+            node_id="shared",
+            target=None,
+        )
+
+        result = self.compile_operation(
+            "string.concat",
+            {
+                "values": [
+                    self.reference("shared"),
+                    self.reference("shared"),
+                ]
+            },
+            {"delimiter": " "},
+            previous_nodes=[trim_node],
+        )
+
+        self.assertEqual(
+            ir.get_node_references(result.expression),
+            ("shared",),
+        )
+        self.assertEqual(len(result.expression.arguments), 3)
+
+    def test_mixed_numeric_promotion(self):
+        result = self.numeric_binary("numeric.add")
+
+        self.assert_kind(result, ir.CastExpression)
+        self.assertEqual(result.data_type.name, "long")
+
+    def test_deterministic_compilation(self):
+        first = self.string_operation(
+            "string.upper", "upper"
+        )
+
+        second = self.string_operation(
+            "string.upper", "upper"
+        )
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_source_path_preserved(self):
+        result = self.string_operation(
+            "string.trim", "trim"
+        )
+
+        self.assertEqual(
+            ir.get_source_paths(result.expression),
+            (("name",),),
+        )
+
+    def test_stage_one_runtime_checks_not_duplicated(self):
+        node = self.semantic.node(
+            "basic.direct",
+            bindings={
+                "value": [self.source("nickname")]
+            },
+        )
+
+        context = self.fixture.make_context([node])
+
+        self.assertGreater(
+            len(context.node.runtime_checks), 0
+        )
+
+        result = self.dispatcher.dispatch(context)
+
+        self.assertEqual(result.runtime_check_count, 0)
+
+    def test_dynamic_map_keys_runtime_obligation(self):
+        node = self.semantic.node(
+            "structural.map",
+            bindings={
+                "keys": [
+                    self.source("name"),
+                    self.literal("status"),
+                ],
+                "values": [
+                    self.literal("value"),
+                    self.literal("ACTIVE"),
+                ],
+            },
+        )
+
+        context = self.fixture.make_context(
+            [node],
+            target_schema=self.semantic.target_of({
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            }),
+        )
+
+        checks = {
+            check.kind
+            for check in context.node.runtime_checks
+        }
+
+        self.assertIn(
+            "non_null_unique_map_keys", checks
+        )
+
+        result = self.dispatcher.dispatch(context)
+
+        self.assertIsInstance(
+            result.expression, ir.MapExpression
+        )
+
+    def test_null_policy_skip_concat(self):
+        result = self.compile_operation(
+            "string.concat",
+            {
+                "values": [
+                    self.source("nickname"),
+                    self.source("name"),
+                ]
+            },
+            {"delimiter": " "},
+            null_policy="skip",
+        )
+
+        self.assert_function(result, "concat_ws")
+        self.assertFalse(result.data_type.nullable)
+
+    def test_default_first_non_null_policy(self):
+        result = self.compile_operation(
+            "basic.default",
+            {
+                "value": [self.source("nickname")],
+                "fallback": [self.literal("Unknown")],
+            },
+            null_policy="first_non_null",
+        )
+
+        self.assert_function(result, "coalesce")
+        self.assertFalse(result.data_type.nullable)
+
+
+# ==================================================
+# STAGE 2C - EXPRESSION COMPILER TESTS
+# ==================================================
+
+from app.compiler.expression_compiler import (
+    EXPRESSION_COMPILER_STAGE,
+    CompiledNode,
+    CompiledExpressionPlan,
+    ExpressionCompiler,
+    create_production_dispatcher,
+    compile_expressions,
+)
+
+
+class TestExpressionCompiler(unittest.TestCase):
+
+    def setUp(self):
+        self.fixture = TestSemanticValidator()
+        self.fixture.setUp()
+
+        self.direct_node = self.node(
+            "basic.direct",
+            {"value": [self.source("name")]},
+        )
+
+        self.context = self.make_context(
+            [self.direct_node]
+        )
+
+        self.compiler = ExpressionCompiler(
+            self.context
+        )
+
+    # ==============================================
+    # SHARED HELPERS
+    # ==============================================
+
+    def source(self, field, metadata=None):
+        return self.fixture.source(field, metadata)
+
+    def literal(self, value, metadata=None):
+        return self.fixture.literal(value, metadata)
+
+    def reference(self, node_id):
+        return self.fixture.reference(node_id)
+
+    def node(
+        self,
+        operation,
+        bindings=None,
+        parameters=None,
+        *,
+        node_id="n1",
+        target="#/properties/result",
+        null_policy=None,
+        error_policy=None,
+    ):
+        return self.fixture.node(
+            operation,
+            bindings=bindings or {},
+            parameters=parameters or {},
+            node_id=node_id,
+            target=target,
+            null_policy=null_policy,
+            error_policy=error_policy,
+        )
+
+    def make_context(
+        self,
+        nodes,
+        *,
+        target_schema=None,
+        source_schema=None,
+    ):
+        return self.fixture.make_context(
+            nodes,
+            target_schema=target_schema,
+            source_schema=source_schema,
+        )
+
+    def target_of(self, schema):
+        return self.fixture.target_of(schema)
+
+    def validate(self, context):
+        execution_plan = ExecutionPlanner(
+            context
+        ).build()
+
+        return SemanticValidator(
+            context
+        ).validate(execution_plan)
+
+    def compile_nodes(
+        self,
+        nodes,
+        *,
+        target_schema=None,
+        source_schema=None,
+        dispatcher=None,
+    ):
+        context = self.make_context(
+            nodes,
+            target_schema=target_schema,
+            source_schema=source_schema,
+        )
+
+        return ExpressionCompiler(
+            context,
+            dispatcher=dispatcher,
+        ).compile()
+
+    def assert_compiler_error(
+        self,
+        callback,
+        *,
+        node_id=None,
+    ):
+        with self.assertRaises(
+            CompilationError
+        ) as caught:
+            callback()
+
+        error = caught.exception
+
+        self.assertEqual(
+            error.stage,
+            EXPRESSION_COMPILER_STAGE,
+        )
+
+        if node_id is not None:
+            self.assertEqual(error.node_id, node_id)
+
+        return error
+
+    def function_names(self, expression):
+        return [
+            item.function
+            for item in ir.walk_expression(expression)
+            if isinstance(item, ir.FunctionExpression)
+        ]
+
+    def make_chain_context(self):
+        nodes = [
+            self.node(
+                "string.trim",
+                {"value": [self.source("name")]},
+                node_id="trimmed",
+                target=None,
+            ),
+            self.node(
+                "string.upper",
+                {"value": [self.reference("trimmed")]},
+                node_id="upper",
+                target=None,
+            ),
+            self.node(
+                "string.concat",
+                {
+                    "values": [
+                        self.reference("upper"),
+                        self.literal("Smith"),
+                    ]
+                },
+                {"delimiter": " "},
+                node_id="final",
+            ),
+        ]
+
+        return self.make_context(nodes)
+
+    def make_shared_context(self):
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "upperName": {"type": "string"},
+                "lowerName": {"type": "string"},
+                "nameLength": {"type": "integer"},
+            },
+            "required": [
+                "upperName",
+                "lowerName",
+                "nameLength",
+            ],
+            "additionalProperties": False,
+        }
+
+        nodes = [
+            self.node(
+                "string.trim",
+                {"value": [self.source("name")]},
+                node_id="shared",
+                target=None,
+            ),
+            self.node(
+                "string.upper",
+                {"value": [self.reference("shared")]},
+                node_id="upper",
+                target="#/properties/upperName",
+            ),
+            self.node(
+                "string.lower",
+                {"value": [self.reference("shared")]},
+                node_id="lower",
+                target="#/properties/lowerName",
+            ),
+            self.node(
+                "string.length",
+                {"value": [self.reference("shared")]},
+                node_id="length",
+                target="#/properties/nameLength",
+            ),
+        ]
+
+        return self.make_context(
+            nodes,
+            target_schema=target_schema,
+        )
+
+    def custom_dispatcher(self, replacements):
+        production = create_production_dispatcher(
+            self.context
+        )
+
+        handlers = dict(production.handlers)
+        handlers.update(replacements)
+
+        return HandlerDispatcher(handlers)
+
+    # ==============================================
+    # 01 - PRODUCTION DISPATCHER
+    # ==============================================
+
+    def test_production_dispatcher_created(self):
+        dispatcher = create_production_dispatcher(
+            self.context
+        )
+
+        self.assertIsInstance(
+            dispatcher,
+            HandlerDispatcher,
+        )
+
+    def test_production_dispatcher_has_81_handlers(self):
+        self.assertEqual(
+            self.compiler.dispatcher.handler_count,
+            81,
+        )
+
+    def test_production_dispatcher_sealed(self):
+        self.assertTrue(
+            self.compiler.dispatcher.is_sealed
+        )
+
+    def test_production_dispatcher_exact_coverage(self):
+        report = self.compiler.dispatcher.get_coverage(
+            self.context
+        )
+
+        self.assertTrue(report.is_exact_match)
+        self.assertEqual(report.operation_count, 81)
+        self.assertEqual(report.missing_handler_count, 0)
+        self.assertEqual(report.extra_handler_count, 0)
+
+    def test_invalid_compilation_context(self):
+        self.assert_compiler_error(
+            lambda: ExpressionCompiler(None)
+        )
+
+    def test_invalid_dispatcher_type(self):
+        self.assert_compiler_error(
+            lambda: ExpressionCompiler(
+                self.context,
+                dispatcher={},
+            )
+        )
+
+    def test_incomplete_dispatcher_rejected(self):
+        dispatcher = HandlerDispatcher()
+
+        with self.assertRaises(CompilationError):
+            ExpressionCompiler(
+                self.context,
+                dispatcher=dispatcher,
+            )
+
+    def test_extra_handler_rejected(self):
+        dispatcher = self.custom_dispatcher({
+            "unknown.operation.v1":
+                lambda ctx: ctx.result(
+                    ctx.get_expression("value")
+                )
+        })
+
+        with self.assertRaises(CompilationError):
+            ExpressionCompiler(
+                self.context,
+                dispatcher=dispatcher,
+            )
+
+    def test_valid_custom_dispatcher_accepted(self):
+        dispatcher = self.custom_dispatcher({})
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        self.assertIs(compiler.dispatcher, dispatcher)
+        self.assertTrue(dispatcher.is_sealed)
+
+    def test_sealed_dispatcher_reusable(self):
+        dispatcher = create_production_dispatcher(
+            self.context
+        )
+
+        first = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        ).compile()
+
+        second = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        ).compile()
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    # ==============================================
+    # 02 - PUBLIC COMPILATION ENTRY POINTS
+    # ==============================================
+
+    def test_compile_without_validated_plan(self):
+        result = self.compiler.compile()
+
+        self.assertIsInstance(
+            result,
+            CompiledExpressionPlan,
+        )
+
+    def test_compile_with_validated_plan(self):
+        validated = self.validate(self.context)
+
+        result = self.compiler.compile(validated)
+
+        self.assertEqual(
+            result.validated_plan,
+            validated,
+        )
+
+    def test_compile_convenience_function(self):
+        result = compile_expressions(self.context)
+
+        self.assertIsInstance(
+            result,
+            CompiledExpressionPlan,
+        )
+
+    def test_compile_convenience_with_plan(self):
+        validated = self.validate(self.context)
+
+        result = compile_expressions(
+            self.context,
+            validated,
+        )
+
+        self.assertEqual(
+            result.validated_plan,
+            validated,
+        )
+
+    def test_explicit_and_implicit_plans_equivalent(self):
+        validated = self.validate(self.context)
+
+        implicit = self.compiler.compile()
+        explicit = self.compiler.compile(validated)
+
+        self.assertEqual(
+            implicit.to_dict(),
+            explicit.to_dict(),
+        )
+
+    def test_invalid_validated_plan_type(self):
+        self.assert_compiler_error(
+            lambda: self.compiler.compile({})
+        )
+
+    def test_foreign_mapping_plan_rejected(self):
+        foreign_context = self.make_context([
+            self.node(
+                "string.upper",
+                {"value": [self.source("name")]},
+            )
+        ])
+
+        foreign_plan = self.validate(foreign_context)
+
+        self.assert_compiler_error(
+            lambda: self.compiler.compile(foreign_plan)
+        )
+
+    def test_modified_source_types_rejected(self):
+        validated = self.validate(self.context)
+
+        modified = replace(
+            validated,
+            source_types={},
+        )
+
+        self.assert_compiler_error(
+            lambda: self.compiler.compile(modified)
+        )
+
+    def test_modified_target_types_rejected(self):
+        validated = self.validate(self.context)
+
+        modified = replace(
+            validated,
+            target_types={},
+        )
+
+        self.assert_compiler_error(
+            lambda: self.compiler.compile(modified)
+        )
+
+    def test_modified_runtime_checks_rejected(self):
+        validated = self.validate(self.context)
+
+        modified = replace(
+            validated,
+            runtime_checks=(
+                RuntimeCheck(
+                    kind="unexpected_check",
+                    node_id="n1",
+                    operation="basic.direct",
+                ),
+            ),
+        )
+
+        self.assert_compiler_error(
+            lambda: self.compiler.compile(modified)
+        )
+
+    # ==============================================
+    # 03 - COMPILED NODE CONTRACT
+    # ==============================================
+
+    def test_compiled_node_created(self):
+        plan = self.compiler.compile()
+
+        self.assertIsInstance(
+            plan.nodes[0],
+            CompiledNode,
+        )
+
+    def test_compiled_node_identity(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(node.node_id, "n1")
+        self.assertEqual(node.operation, "basic.direct")
+        self.assertEqual(node.operation_version, 1)
+        self.assertEqual(node.handler_id, "basic.direct.v1")
+
+    def test_compiled_node_target(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(
+            node.target,
+            "#/properties/result",
+        )
+
+    def test_compiled_node_output_type(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(node.output_type.name, "string")
+        self.assertFalse(node.output_type.nullable)
+
+    def test_compiled_node_expression_type(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(
+            node.expression_type,
+            node.expression.data_type,
+        )
+
+    def test_compiled_node_target_type(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(node.target_type.name, "string")
+
+    def test_compiled_node_direct_expression(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertIsInstance(
+            node.expression,
+            ir.ColumnExpression,
+        )
+
+        self.assertEqual(node.expression.path, ("name",))
+
+    def test_compiled_node_execution_index(self):
+        plan = self.compiler.compile()
+        node = plan.nodes[0]
+
+        self.assertEqual(
+            node.execution_index,
+            node.validated_node
+                .planned_node.execution_index,
+        )
+
+    def test_compiled_node_dependency_level(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(
+            node.dependency_level,
+            node.validated_node
+                .planned_node.dependency_level,
+        )
+
+    def test_compiled_node_source_paths(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(
+            node.source_paths,
+            (("name",),),
+        )
+
+    def test_compiled_node_no_dependencies(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(node.dependencies, ())
+        self.assertEqual(node.node_references, ())
+
+    def test_compiled_node_terminal(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertTrue(node.is_terminal)
+        self.assertFalse(node.is_intermediate)
+        self.assertFalse(node.is_shared)
+
+    def test_compiled_node_expression_metrics(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assertEqual(node.expression_count, 1)
+        self.assertEqual(node.expression_depth, 1)
+
+    def test_compiled_node_is_frozen(self):
+        node = self.compiler.compile().nodes[0]
+
+        with self.assertRaises(FrozenInstanceError):
+            node.expression = None
+
+    def test_compiled_node_invalid_expression(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assert_compiler_error(
+            lambda: CompiledNode(
+                validated_node=node.validated_node,
+                expression=None,
+            )
+        )
+
+    def test_compiled_node_wrong_output_type(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assert_compiler_error(
+            lambda: CompiledNode(
+                validated_node=node.validated_node,
+                expression=ir.literal(
+                    10,
+                    LogicalType(name="integer"),
+                ),
+            ),
+            node_id="n1",
+        )
+
+    def test_compiled_node_unexpected_nullability(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assert_compiler_error(
+            lambda: CompiledNode(
+                validated_node=node.validated_node,
+                expression=ir.literal(
+                    None,
+                    LogicalType(
+                        name="string",
+                        nullable=True,
+                    ),
+                ),
+            ),
+            node_id="n1",
+        )
+
+    def test_compiled_node_foreign_runtime_check(self):
+        node = self.compiler.compile().nodes[0]
+
+        self.assert_compiler_error(
+            lambda: CompiledNode(
+                validated_node=node.validated_node,
+                expression=node.expression,
+                handler_runtime_checks=(
+                    RuntimeCheck(
+                        kind="custom",
+                        node_id="another_node",
+                        operation="basic.direct",
+                    ),
+                ),
+            ),
+            node_id="n1",
+        )
+
+    # ==============================================
+    # 04 - COMPILED PLAN CONTRACT
+    # ==============================================
+
+    def test_plan_node_count(self):
+        self.assertEqual(
+            self.compiler.compile().node_count,
+            1,
+        )
+
+    def test_plan_target_count(self):
+        self.assertEqual(
+            self.compiler.compile().target_count,
+            1,
+        )
+
+    def test_plan_intermediate_count(self):
+        self.assertEqual(
+            self.compiler.compile().intermediate_count,
+            0,
+        )
+
+    def test_plan_shared_count(self):
+        self.assertEqual(
+            self.compiler.compile().shared_node_count,
+            0,
+        )
+
+    def test_plan_target_assignments(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            dict(plan.target_assignments),
+            {"#/properties/result": "n1"},
+        )
+
+    def test_plan_get_node(self):
+        plan = self.compiler.compile()
+
+        self.assertIs(
+            plan.get_node("n1"),
+            plan.nodes[0],
+        )
+
+    def test_plan_get_expression(self):
+        plan = self.compiler.compile()
+
+        self.assertIs(
+            plan.get_expression("n1"),
+            plan.nodes[0].expression,
+        )
+
+    def test_plan_get_output_type(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.get_output_type("n1"),
+            plan.nodes[0].output_type,
+        )
+
+    def test_plan_get_target_node(self):
+        plan = self.compiler.compile()
+
+        self.assertIs(
+            plan.get_target_node("#/properties/result"),
+            plan.nodes[0],
+        )
+
+    def test_plan_get_target_expression(self):
+        plan = self.compiler.compile()
+
+        self.assertIs(
+            plan.get_target_expression(
+                "#/properties/result"
+            ),
+            plan.nodes[0].expression,
+        )
+
+    def test_plan_get_target_reference(self):
+        plan = self.compiler.compile()
+
+        reference = plan.get_target_reference(
+            "#/properties/result"
+        )
+
+        self.assertIsInstance(
+            reference,
+            ir.NodeReferenceExpression,
+        )
+
+        self.assertEqual(reference.node_id, "n1")
+        self.assertEqual(
+            reference.data_type,
+            plan.get_output_type("n1"),
+        )
+
+    def test_plan_get_execution_order(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.get_execution_order(),
+            ("n1",),
+        )
+
+    def test_plan_get_target_nodes(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.get_target_nodes(),
+            plan.nodes,
+        )
+
+    def test_plan_get_intermediate_nodes(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.get_intermediate_nodes(),
+            (),
+        )
+
+    def test_plan_get_shared_nodes(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.get_shared_nodes(),
+            (),
+        )
+
+    def test_plan_unknown_node(self):
+        plan = self.compiler.compile()
+
+        self.assert_compiler_error(
+            lambda: plan.get_node("missing")
+        )
+
+    def test_plan_unknown_target(self):
+        plan = self.compiler.compile()
+
+        self.assert_compiler_error(
+            lambda: plan.get_target_node(
+                "#/properties/missing"
+            )
+        )
+
+    def test_plan_source_types_preserved(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.source_types,
+            plan.validated_plan.source_types,
+        )
+
+    def test_plan_target_types_preserved(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(
+            plan.target_types,
+            plan.validated_plan.target_types,
+        )
+
+    def test_plan_node_index_read_only(self):
+        plan = self.compiler.compile()
+
+        with self.assertRaises(TypeError):
+            plan.node_index["other"] = plan.nodes[0]
+
+    def test_plan_target_assignments_read_only(self):
+        plan = self.compiler.compile()
+
+        with self.assertRaises(TypeError):
+            plan.target_assignments["other"] = "n1"
+
+    def test_plan_is_frozen(self):
+        plan = self.compiler.compile()
+
+        with self.assertRaises(FrozenInstanceError):
+            plan.nodes = ()
+
+    def test_plan_missing_compiled_nodes_rejected(self):
+        plan = self.compiler.compile()
+
+        self.assert_compiler_error(
+            lambda: CompiledExpressionPlan(
+                validated_plan=plan.validated_plan,
+                nodes=(),
+            )
+        )
+
+    def test_plan_invalid_compiled_node_rejected(self):
+        plan = self.compiler.compile()
+
+        self.assert_compiler_error(
+            lambda: CompiledExpressionPlan(
+                validated_plan=plan.validated_plan,
+                nodes=(None,),
+            )
+        )
+
+    def test_plan_invalid_validated_plan_rejected(self):
+        self.assert_compiler_error(
+            lambda: CompiledExpressionPlan(
+                validated_plan=None,
+                nodes=(),
+            )
+        )
+
+    # ==============================================
+    # 05 - BINDING RESOLUTION
+    # ==============================================
+
+    def test_source_binding_resolved(self):
+        expression = self.compiler.compile().get_expression(
+            "n1"
+        )
+
+        self.assertIsInstance(
+            expression,
+            ir.ColumnExpression,
+        )
+
+        self.assertEqual(expression.path, ("name",))
+
+    def test_nested_source_binding_resolved(self):
+        result = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("details")]},
+            )
+        ], target_schema=self.target_of({
+            "type": "object",
+            "properties": {
+                "city": {"type": "string"},
+                "country": {"type": "string"},
+            },
+            "required": ["city"],
+            "additionalProperties": False,
+        }))
+
+        self.assertEqual(
+            result.nodes[0].source_paths,
+            (("details",),),
+        )
+
+    def test_literal_binding_resolved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal("ACTIVE")]},
+            )
+        ])
+
+        expression = plan.get_expression("n1")
+
+        self.assertIsInstance(
+            expression,
+            ir.LiteralExpression,
+        )
+
+        self.assertEqual(expression.value, "ACTIVE")
+
+    def test_numeric_literal_binding_resolved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(42)]},
+            )
+        ], target_schema=self.target_of({
+            "type": "integer"
+        }))
+
+        expression = plan.get_expression("n1")
+
+        self.assertEqual(expression.value, 42)
+        self.assertEqual(
+            expression.data_type.name,
+            "integer",
+        )
+
+    def test_array_literal_binding_resolved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.literal(["a", "b"])]},
+            )
+        ], target_schema=self.target_of({
+            "type": "array",
+            "items": {"type": "string"},
+        }))
+
+        expression = plan.get_expression("n1")
+
+        self.assertEqual(expression.value, ("a", "b"))
+
+    def test_multiple_source_bindings(self):
+        plan = self.compile_nodes([
+            self.node(
+                "string.concat",
+                {
+                    "values": [
+                        self.source("name"),
+                        self.source("nickname"),
+                    ]
+                },
+                {"delimiter": " "},
+            )
+        ])
+
+        self.assertEqual(
+            plan.nodes[0].source_paths,
+            (("name",), ("nickname",)),
+        )
+
+    def test_mixed_source_and_literal_bindings(self):
+        plan = self.compile_nodes([
+            self.node(
+                "string.concat",
+                {
+                    "values": [
+                        self.source("name"),
+                        self.literal("Smith"),
+                    ]
+                },
+                {"delimiter": " "},
+            )
+        ])
+
+        expression = plan.get_expression("n1")
+
+        self.assertEqual(expression.function, "concat_ws")
+
+        self.assertIsInstance(
+            expression.arguments[1],
+            ir.ColumnExpression,
+        )
+
+        self.assertIsInstance(
+            expression.arguments[2],
+            ir.LiteralExpression,
+        )
+
+    def test_binding_metadata_preserved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "structural.object",
+                {
+                    "fields": [
+                        self.source(
+                            "name",
+                            {"field_name": "fullName"},
+                        ),
+                        self.source(
+                            "age",
+                            {"field_name": "age"},
+                        ),
+                    ]
+                },
+            )
+        ], target_schema=self.target_of({
+            "type": "object",
+            "properties": {
+                "fullName": {"type": "string"},
+                "age": {"type": "integer"},
+            },
+            "required": ["fullName", "age"],
+            "additionalProperties": False,
+        }))
+
+        expression = plan.get_expression("n1")
+
+        self.assertIsInstance(
+            expression,
+            ir.StructExpression,
+        )
+
+        self.assertEqual(
+            tuple(field.name for field in expression.fields),
+            ("fullName", "age"),
+        )
+
+    # ==============================================
+    # 06 - TRANSFORMATION CHAINS
+    # ==============================================
+
+    def test_chain_compiles_all_nodes(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(plan.node_count, 3)
+        self.assertEqual(plan.intermediate_count, 2)
+        self.assertEqual(plan.target_count, 1)
+
+    def test_chain_execution_order(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            plan.get_execution_order(),
+            ("trimmed", "upper", "final"),
+        )
+
+    def test_chain_first_expression(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        expression = plan.get_expression("trimmed")
+
+        self.assertEqual(expression.function, "trim")
+
+        self.assertIsInstance(
+            expression.arguments[0],
+            ir.ColumnExpression,
+        )
+
+    def test_chain_second_expression(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        expression = plan.get_expression("upper")
+
+        self.assertEqual(expression.function, "upper")
+
+        self.assertIsInstance(
+            expression.arguments[0],
+            ir.NodeReferenceExpression,
+        )
+
+        self.assertEqual(
+            expression.arguments[0].node_id,
+            "trimmed",
+        )
+
+    def test_chain_final_expression(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        expression = plan.get_expression("final")
+
+        self.assertEqual(
+            expression.function,
+            "concat_ws",
+        )
+
+        self.assertEqual(
+            ir.get_node_references(expression),
+            ("upper",),
+        )
+
+    def test_chain_dependencies_preserved(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            plan.get_node("trimmed").dependencies,
+            (),
+        )
+
+        self.assertEqual(
+            plan.get_node("upper").dependencies,
+            ("trimmed",),
+        )
+
+        self.assertEqual(
+            plan.get_node("final").dependencies,
+            ("upper",),
+        )
+
+    def test_chain_dependents_preserved(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            plan.get_node("trimmed").dependents,
+            ("upper",),
+        )
+
+        self.assertEqual(
+            plan.get_node("upper").dependents,
+            ("final",),
+        )
+
+    def test_chain_intermediate_nodes(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            tuple(
+                node.node_id
+                for node in plan.get_intermediate_nodes()
+            ),
+            ("trimmed", "upper"),
+        )
+
+    def test_chain_no_expression_inlining(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        final = plan.get_expression("final")
+
+        self.assertNotIn(
+            "trim",
+            self.function_names(final),
+        )
+
+        self.assertNotIn(
+            "upper",
+            self.function_names(final),
+        )
+
+    def test_chain_reference_type_preserved(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        expression = plan.get_expression("upper")
+        reference = expression.arguments[0]
+
+        self.assertEqual(
+            reference.data_type,
+            plan.get_output_type("trimmed"),
+        )
+
+    def test_chain_target_assignment(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            dict(plan.target_assignments),
+            {"#/properties/result": "final"},
+        )
+
+    def test_chain_reordered_compiled_nodes_rejected(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assert_compiler_error(
+            lambda: CompiledExpressionPlan(
+                validated_plan=plan.validated_plan,
+                nodes=tuple(reversed(plan.nodes)),
+            )
+        )
+
+    # ==============================================
+    # 07 - SHARED DEPENDENCIES AND BRANCHING
+    # ==============================================
+
+    def test_shared_graph_node_count(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(plan.node_count, 4)
+        self.assertEqual(plan.target_count, 3)
+        self.assertEqual(plan.intermediate_count, 1)
+
+    def test_shared_node_identified(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(plan.shared_node_count, 1)
+        self.assertTrue(plan.get_node("shared").is_shared)
+
+    def test_shared_node_dependents(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(
+            set(plan.get_node("shared").dependents),
+            {"upper", "lower", "length"},
+        )
+
+    def test_shared_node_symbolic_references(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        for node_id in ("upper", "lower", "length"):
+            with self.subTest(node=node_id):
+                self.assertEqual(
+                    plan.get_node(node_id).node_references,
+                    ("shared",),
+                )
+
+    def test_shared_node_stored_once(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(
+            sum(
+                node.node_id == "shared"
+                for node in plan.nodes
+            ),
+            1,
+        )
+
+    def test_shared_graph_target_assignments(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(
+            dict(plan.target_assignments),
+            {
+                "#/properties/upperName": "upper",
+                "#/properties/lowerName": "lower",
+                "#/properties/nameLength": "length",
+            },
+        )
+
+    def test_shared_graph_get_shared_nodes(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        self.assertEqual(
+            tuple(
+                node.node_id
+                for node in plan.get_shared_nodes()
+            ),
+            ("shared",),
+        )
+
+    def test_repeated_reference_in_same_node(self):
+        plan = self.compile_nodes([
+            self.node(
+                "string.trim",
+                {"value": [self.source("name")]},
+                node_id="shared",
+                target=None,
+            ),
+            self.node(
+                "string.concat",
+                {
+                    "values": [
+                        self.reference("shared"),
+                        self.reference("shared"),
+                    ]
+                },
+                {"delimiter": " "},
+                node_id="final",
+            ),
+        ])
+
+        expression = plan.get_expression("final")
+
+        references = [
+            item
+            for item in ir.walk_expression(expression)
+            if isinstance(item, ir.NodeReferenceExpression)
+        ]
+
+        self.assertEqual(len(references), 2)
+
+        self.assertEqual(
+            ir.get_node_references(expression),
+            ("shared",),
+        )
+
+    # ==============================================
+    # 08 - RUNTIME OBLIGATION PRESERVATION
+    # ==============================================
+
+    def test_direct_mapping_no_runtime_checks(self):
+        plan = self.compiler.compile()
+
+        self.assertEqual(plan.runtime_check_count, 0)
+
+    def test_target_nullability_check_preserved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ])
+
+        kinds = {
+            check.kind
+            for check in plan.runtime_checks
+        }
+
+        self.assertIn("target_nullability", kinds)
+
+    def test_semantic_runtime_checks_preserved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ])
+
+        self.assertEqual(
+            plan.runtime_checks,
+            plan.validated_plan.runtime_checks,
+        )
+
+    def test_runtime_checks_not_duplicated(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ])
+
+        self.assertEqual(
+            plan.runtime_check_count,
+            len(plan.validated_plan.runtime_checks),
+        )
+
+        self.assertEqual(
+            plan.handler_runtime_check_count,
+            0,
+        )
+
+    def test_runtime_check_count_consistent(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ])
+
+        self.assertEqual(
+            plan.runtime_check_count,
+            plan.semantic_runtime_check_count
+            + plan.handler_runtime_check_count,
+        )
+
+    def test_runtime_checks_by_node(self):
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ])
+
+        self.assertEqual(
+            plan.get_runtime_checks("n1"),
+            plan.runtime_checks,
+        )
+
+    def test_runtime_checks_unknown_node(self):
+        plan = self.compiler.compile()
+
+        self.assert_compiler_error(
+            lambda: plan.get_runtime_checks("missing")
+        )
+
+    def test_handler_runtime_check_preserved(self):
+        def custom_handler(ctx):
+            check = ctx.runtime_check(
+                "custom_runtime_check",
+                details={"reason": "test"},
+            )
+
+            return ctx.result(
+                ctx.get_expression("value"),
+                runtime_checks=(check,),
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": custom_handler
+        })
+
+        plan = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        ).compile()
+
+        self.assertEqual(
+            plan.handler_runtime_check_count,
+            1,
+        )
+
+        self.assertEqual(
+            plan.runtime_checks[0].kind,
+            "custom_runtime_check",
+        )
+
+    def test_handler_and_semantic_checks_combined(self):
+        def custom_handler(ctx):
+            return ctx.result(
+                ctx.get_expression("value"),
+                runtime_checks=(
+                    ctx.runtime_check("custom_check"),
+                ),
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": custom_handler
+        })
+
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("nickname")]},
+            )
+        ], dispatcher=dispatcher)
+
+        kinds = {
+            check.kind
+            for check in plan.runtime_checks
+        }
+
+        self.assertIn("target_nullability", kinds)
+        self.assertIn("custom_check", kinds)
+
+    def test_handler_runtime_details_immutable(self):
+        def custom_handler(ctx):
+            return ctx.result(
+                ctx.get_expression("value"),
+                runtime_checks=(
+                    ctx.runtime_check(
+                        "custom_check",
+                        details={"reason": "original"},
+                    ),
+                ),
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": custom_handler
+        })
+
+        plan = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        ).compile()
+
+        with self.assertRaises(TypeError):
+            plan.runtime_checks[0].details[
+                "reason"
+            ] = "modified"
+
+    def test_dynamic_map_key_obligation_preserved(self):
+        plan = self.compile_nodes([
+            self.node(
+                "structural.map",
+                {
+                    "keys": [
+                        self.source("name"),
+                        self.literal("status"),
+                    ],
+                    "values": [
+                        self.literal("value"),
+                        self.literal("ACTIVE"),
+                    ],
+                },
+            )
+        ], target_schema=self.target_of({
+            "type": "object",
+            "additionalProperties": {
+                "type": "string"
+            },
+        }))
+
+        kinds = {
+            check.kind
+            for check in plan.runtime_checks
+        }
+
+        self.assertIn(
+            "non_null_unique_map_keys",
+            kinds,
+        )
+
+    # ==============================================
+    # 09 - HANDLER INTEGRITY
+    # ==============================================
+
+    def test_handler_undeclared_source_rejected(self):
+        def invalid_handler(ctx):
+            return ctx.result(
+                ir.column(
+                    ("unrelated",),
+                    ctx.output_type,
+                )
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": invalid_handler
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        error = self.assert_compiler_error(
+            compiler.compile,
+            node_id="n1",
+        )
+
+        self.assertIn(
+            "undeclared source",
+            str(error).lower(),
+        )
+
+    def test_handler_wrong_source_type_rejected(self):
+        def invalid_handler(ctx):
+            incorrect_column = ir.column(
+                ("name",),
+                LogicalType(name="long"),
+            )
+
+            return ctx.result(
+                ir.cast(
+                    incorrect_column,
+                    ctx.output_type,
+                )
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": invalid_handler
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        self.assert_compiler_error(
+            compiler.compile,
+            node_id="n1",
+        )
+
+    def test_handler_undeclared_node_reference_rejected(self):
+        def invalid_handler(ctx):
+            return ctx.result(
+                ir.node_reference(
+                    "unknown_node",
+                    ctx.output_type,
+                )
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": invalid_handler
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        self.assert_compiler_error(
+            compiler.compile,
+            node_id="n1",
+        )
+
+    def test_handler_self_reference_rejected(self):
+        def invalid_handler(ctx):
+            return ctx.result(
+                ir.node_reference(
+                    ctx.node_id,
+                    ctx.output_type,
+                )
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": invalid_handler
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        self.assert_compiler_error(
+            compiler.compile,
+            node_id="n1",
+        )
+
+    def test_handler_wrong_reference_type_rejected(self):
+        def invalid_upper(ctx):
+            reference = ir.node_reference(
+                "trimmed",
+                LogicalType(name="long"),
+            )
+
+            return ctx.result(
+                ir.cast(reference, ctx.output_type)
+            )
+
+        dispatcher = self.custom_dispatcher({
+            "string.upper.v1": invalid_upper
+        })
+
+        compiler = ExpressionCompiler(
+            self.make_chain_context(),
+            dispatcher=dispatcher,
+        )
+
+        self.assert_compiler_error(
+            compiler.compile,
+            node_id="upper",
+        )
+
+    def test_handler_invalid_result_rejected(self):
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": lambda ctx: None
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        with self.assertRaises(CompilationError):
+            compiler.compile()
+
+    def test_handler_exception_context_preserved(self):
+        def failing_handler(ctx):
+            raise ValueError("Synthetic failure")
+
+        dispatcher = self.custom_dispatcher({
+            "basic.direct.v1": failing_handler
+        })
+
+        compiler = ExpressionCompiler(
+            self.context,
+            dispatcher=dispatcher,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as caught:
+            compiler.compile()
+
+        self.assertEqual(
+            caught.exception.node_id,
+            "n1",
+        )
+
+        self.assertEqual(
+            caught.exception.operation,
+            "basic.direct",
+        )
+
+    def test_compiled_plan_rejects_unresolved_reference(self):
+        plan = self.compiler.compile()
+
+        original = plan.nodes[0]
+
+        modified = CompiledNode(
+            validated_node=original.validated_node,
+            expression=ir.node_reference(
+                "missing",
+                original.output_type,
+            ),
+        )
+
+        self.assert_compiler_error(
+            lambda: CompiledExpressionPlan(
+                validated_plan=plan.validated_plan,
+                nodes=(modified,),
+            ),
+            node_id="n1",
+        )
+
+    # ==============================================
+    # 10 - NESTED TARGET ASSIGNMENTS
+    # ==============================================
+
+    def test_nested_target_pointers_preserved(self):
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "patientId": {"type": "string"},
+                "name": {
+                    "type": "object",
+                    "properties": {
+                        "given": {"type": "string"},
+                        "family": {"type": "string"},
+                    },
+                    "required": ["given", "family"],
+                },
+            },
+            "required": ["patientId", "name"],
+        }
+
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("id")]},
+                node_id="patient_id",
+                target="#/properties/patientId",
+            ),
+            self.node(
+                "string.upper",
+                {"value": [self.source("name")]},
+                node_id="given",
+                target=(
+                    "#/properties/name/properties/given"
+                ),
+            ),
+            self.node(
+                "basic.default",
+                {
+                    "value": [self.source("nickname")],
+                    "fallback": [self.literal("Unknown")],
+                },
+                node_id="family",
+                target=(
+                    "#/properties/name/properties/family"
+                ),
+            ),
+        ], target_schema=target_schema)
+
+        self.assertEqual(plan.target_count, 3)
+
+        self.assertEqual(
+            plan.target_assignments[
+                "#/properties/name/properties/given"
+            ],
+            "given",
+        )
+
+        self.assertEqual(
+            plan.target_assignments[
+                "#/properties/name/properties/family"
+            ],
+            "family",
+        )
+
+    def test_unmapped_optional_target_omitted(self):
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "result": {"type": "string"},
+                "optional": {"type": "string"},
+            },
+            "required": ["result"],
+        }
+
+        plan = self.compile_nodes(
+            [self.direct_node],
+            target_schema=target_schema,
+        )
+
+        self.assertEqual(plan.target_count, 1)
+
+        self.assertNotIn(
+            "#/properties/optional",
+            plan.target_assignments,
+        )
+
+    def test_target_assigned_node_can_be_dependency(self):
+        target_schema = {
+            "type": "object",
+            "properties": {
+                "original": {"type": "string"},
+                "normalized": {"type": "string"},
+            },
+            "required": ["original", "normalized"],
+        }
+
+        plan = self.compile_nodes([
+            self.node(
+                "basic.direct",
+                {"value": [self.source("name")]},
+                node_id="original",
+                target="#/properties/original",
+            ),
+            self.node(
+                "string.upper",
+                {"value": [self.reference("original")]},
+                node_id="normalized",
+                target="#/properties/normalized",
+            ),
+        ], target_schema=target_schema)
+
+        self.assertEqual(plan.target_count, 2)
+        self.assertEqual(plan.intermediate_count, 0)
+
+        self.assertEqual(
+            plan.get_node("normalized").dependencies,
+            ("original",),
+        )
+
+    # ==============================================
+    # 11 - CROSS-CATEGORY TRANSFORMATION GRAPH
+    # ==============================================
+
+    def test_cross_category_transformation_graph(self):
+        nodes = [
+            self.node(
+                "basic.cast",
+                {"value": [self.source("name")]},
+                {"target_type": {"type": "long"}},
+                node_id="parsed",
+                target=None,
+                error_policy="return_null",
+            ),
+            self.node(
+                "basic.default",
+                {
+                    "value": [self.reference("parsed")],
+                    "fallback": [self.literal(0)],
+                },
+                node_id="defaulted",
+                target=None,
+            ),
+            self.node(
+                "numeric.add",
+                {
+                    "left": [self.reference("defaulted")],
+                    "right": [self.literal(10)],
+                },
+                node_id="adjusted",
+                target=None,
+            ),
+            self.node(
+                "logical.gt",
+                {
+                    "left": [self.reference("adjusted")],
+                    "right": [self.literal(100)],
+                },
+                node_id="condition",
+                target=None,
+            ),
+            self.node(
+                "logical.if_else",
+                {
+                    "condition": [
+                        self.reference("condition")
+                    ],
+                    "true_value": [self.literal("HIGH")],
+                    "false_value": [self.literal("LOW")],
+                },
+                node_id="result",
+            ),
+        ]
+
+        plan = self.compile_nodes(nodes)
+
+        self.assertEqual(plan.node_count, 5)
+        self.assertEqual(plan.intermediate_count, 4)
+
+        self.assertEqual(
+            plan.get_execution_order(),
+            (
+                "parsed",
+                "defaulted",
+                "adjusted",
+                "condition",
+                "result",
+            ),
+        )
+
+        self.assertIsInstance(
+            plan.get_expression("parsed"),
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            plan.get_expression("parsed").mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertEqual(
+            plan.get_expression("defaulted").function,
+            "coalesce",
+        )
+
+        self.assertEqual(
+            plan.get_output_type("adjusted").name,
+            "long",
+        )
+
+        self.assertEqual(
+            plan.get_output_type("condition").name,
+            "boolean",
+        )
+
+        self.assertIsInstance(
+            plan.get_expression("result"),
+            ir.ConditionalExpression,
+        )
+
+    def test_datetime_to_string_chain(self):
+        plan = self.compile_nodes([
+            self.node(
+                "datetime.parse_date",
+                {"value": [self.source("date_text")]},
+                {"format": "yyyy-MM-dd"},
+                node_id="date",
+                target=None,
+            ),
+            self.node(
+                "datetime.format",
+                {"value": [self.reference("date")]},
+                {"format": "dd/MM/yyyy"},
+                node_id="formatted",
+            ),
+        ])
+
+        self.assertEqual(
+            plan.get_output_type("date").name,
+            "date",
+        )
+
+        self.assertEqual(
+            plan.get_output_type("formatted").name,
+            "string",
+        )
+
+        self.assertEqual(
+            plan.get_node("formatted").node_references,
+            ("date",),
+        )
+
+    def test_array_to_string_chain(self):
+        plan = self.compile_nodes([
+            self.node(
+                "array.distinct",
+                {"value": [self.source("tags")]},
+                node_id="unique",
+                target=None,
+            ),
+            self.node(
+                "array.sort",
+                {"value": [self.reference("unique")]},
+                node_id="sorted",
+                target=None,
+            ),
+            self.node(
+                "array.join",
+                {"value": [self.reference("sorted")]},
+                {"delimiter": ","},
+                node_id="joined",
+            ),
+        ])
+
+        self.assertEqual(plan.node_count, 3)
+
+        self.assertEqual(
+            plan.get_output_type("unique").name,
+            "array",
+        )
+
+        self.assertEqual(
+            plan.get_output_type("joined").name,
+            "string",
+        )
+
+    def test_structural_object_to_json_chain(self):
+        plan = self.compile_nodes([
+            self.node(
+                "structural.object",
+                {
+                    "fields": [
+                        self.source(
+                            "name",
+                            {"field_name": "fullName"},
+                        ),
+                        self.source(
+                            "age",
+                            {"field_name": "age"},
+                        ),
+                    ]
+                },
+                node_id="object",
+                target=None,
+            ),
+            self.node(
+                "structural.serialize_json",
+                {"value": [self.reference("object")]},
+                {"ignore_null_fields": False},
+                node_id="json",
+            ),
+        ])
+
+        self.assertIsInstance(
+            plan.get_expression("object"),
+            ir.StructExpression,
+        )
+
+        self.assertEqual(
+            plan.get_output_type("json").name,
+            "string",
+        )
+
+        self.assertIn(
+            "to_json",
+            self.function_names(
+                plan.get_expression("json")
+            ),
+        )
+
+    # ==============================================
+    # 12 - SERIALIZATION AND DETERMINISM
+    # ==============================================
+
+    def test_compiled_node_serializable(self):
+        node = self.compiler.compile().nodes[0]
+
+        serialized = json.dumps(
+            node.to_dict(),
+            allow_nan=False,
+        )
+
+        self.assertIsInstance(serialized, str)
+
+    def test_compiled_plan_serializable(self):
+        plan = self.compiler.compile()
+
+        serialized = json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+        self.assertIsInstance(serialized, str)
+
+    def test_chain_plan_serializable(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_shared_plan_serializable(self):
+        plan = compile_expressions(
+            self.make_shared_context()
+        )
+
+        json.dumps(
+            plan.to_dict(),
+            allow_nan=False,
+        )
+
+    def test_plan_serialization_counts(self):
+        plan = self.compiler.compile()
+        data = plan.to_dict()
+
+        self.assertEqual(data["node_count"], 1)
+        self.assertEqual(data["target_count"], 1)
+        self.assertEqual(data["intermediate_count"], 0)
+        self.assertEqual(len(data["nodes"]), 1)
+
+    def test_serialization_execution_order(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            plan.to_dict()["execution_order"],
+            ["trimmed", "upper", "final"],
+        )
+
+    def test_serialization_preserves_references(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        data = plan.get_node("upper").to_dict()
+
+        self.assertEqual(
+            data["node_references"],
+            ["trimmed"],
+        )
+
+    def test_compilation_deterministic(self):
+        first = self.compiler.compile()
+        second = self.compiler.compile()
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_chain_compilation_deterministic(self):
+        context = self.make_chain_context()
+
+        first = compile_expressions(context)
+        second = compile_expressions(context)
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_shared_compilation_deterministic(self):
+        context = self.make_shared_context()
+
+        first = compile_expressions(context)
+        second = compile_expressions(context)
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_serialization_snapshot_independent(self):
+        plan = self.compiler.compile()
+
+        data = plan.to_dict()
+        data["target_assignments"].clear()
+        data["nodes"].clear()
+
+        self.assertEqual(plan.target_count, 1)
+        self.assertEqual(plan.node_count, 1)
+
+    def test_expression_metrics_consistent(self):
+        plan = compile_expressions(
+            self.make_chain_context()
+        )
+
+        self.assertEqual(
+            plan.expression_count,
+            sum(
+                node.expression_count
+                for node in plan.nodes
+            ),
+        )
+
+        self.assertEqual(
+            plan.max_expression_depth,
+            max(
+                node.expression_depth
+                for node in plan.nodes
+            ),
+        )
+
+    # ==============================================
+    # 13 - ALL 81 HANDLERS THROUGH STAGE 2C
+    # ==============================================
+
+    def test_all_stage_2b_operations_through_compiler(self):
+        """
+        Reuse the Stage 2B operation fixtures, but route
+        their compilation through the complete Stage 2C
+        orchestration layer.
+
+        This avoids maintaining a second independent
+        set of 81 operation configurations.
+        """
+
+        handler_fixture = TestTransformationHandlers()
+        handler_fixture.setUp()
+
+        original_compile = (
+            handler_fixture.compile_operation
+        )
+
+        covered_handlers = set()
+
+        def compile_through_engine(
+            operation,
+            bindings=None,
+            parameters=None,
+            *,
+            target_schema=None,
+            previous_nodes=None,
+            error_policy=None,
+            null_policy=None,
+        ):
+            nodes = list(previous_nodes or [])
+
+            nodes.append(
+                self.node(
+                    operation,
+                    bindings,
+                    parameters,
+                    node_id="result_node",
+                    error_policy=error_policy,
+                    null_policy=null_policy,
+                )
+            )
+
+            if target_schema is None:
+                target_schema = {"type": "string"}
+
+            plan = self.compile_nodes(
+                nodes,
+                target_schema=self.target_of(
+                    target_schema
+                ),
+            )
+
+            compiled = plan.get_node("result_node")
+
+            covered_handlers.add(compiled.handler_id)
+
+            json.dumps(
+                plan.to_dict(),
+                allow_nan=False,
+            )
+
+            return HandlerResult(
+                expression=compiled.expression,
+                runtime_checks=(
+                    compiled.handler_runtime_checks
+                ),
+            )
+
+        handler_fixture.compile_operation = (
+            compile_through_engine
+        )
+
+        prefixes = (
+            "test_basic_",
+            "test_string_",
+            "test_datetime_",
+            "test_numeric_",
+            "test_logical_",
+            "test_array_",
+            "test_structural_",
+        )
+
+        try:
+            for test_name in sorted(dir(handler_fixture)):
+                if not test_name.startswith(prefixes):
+                    continue
+
+                # Structural object has its own fixture
+                # and bypasses compile_operation.
+                if test_name == "test_structural_object":
+                    continue
+
+                with self.subTest(operation=test_name):
+                    getattr(
+                        handler_fixture,
+                        test_name,
+                    )()
+
+            # Cover structural.object explicitly through
+            # the full expression compiler.
+            self.test_binding_metadata_preserved()
+
+            covered_handlers.add(
+                "structural.object.v1"
+            )
+
+        finally:
+            handler_fixture.compile_operation = (
+                original_compile
+            )
+
+        expected = set(
+            self.compiler.dispatcher.get_handler_ids()
+        )
+
+        self.assertEqual(
+            covered_handlers,
+            expected,
+            msg=(
+                "Missing handlers: "
+                f"{sorted(expected - covered_handlers)}"
+            ),
+        )
+
+        self.assertEqual(
+            len(covered_handlers),
+            81,
+        )
+
+
 if __name__ == "__main__":
 
     unittest.main(verbosity=2)
