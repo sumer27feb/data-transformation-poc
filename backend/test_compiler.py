@@ -7883,6 +7883,9299 @@ class TestConfigurationResolver(unittest.TestCase):
         )
 
 
+# ==================================================
+# STAGE 2A - EXPRESSION IR TESTS
+# ==================================================
+
+import json
+
+from dataclasses import FrozenInstanceError
+from decimal import Decimal
+
+from app.compiler import expressions as ir
+
+from app.compiler.type_system import (
+    LogicalType,
+    FieldType,
+)
+
+from app.compiler.context import CompilationError
+
+
+class TestExpressions(unittest.TestCase):
+
+    def setUp(self):
+
+        self.string = LogicalType(name="string")
+
+        self.nullable_string = LogicalType(
+            name="string",
+            nullable=True,
+        )
+
+        self.integer = LogicalType(name="integer")
+
+        self.long = LogicalType(name="long")
+
+        self.double = LogicalType(name="double")
+
+        self.boolean = LogicalType(name="boolean")
+
+        self.nullable_boolean = LogicalType(
+            name="boolean",
+            nullable=True,
+        )
+
+        self.null_type = LogicalType(
+            name="null",
+            nullable=True,
+        )
+
+        self.decimal = LogicalType(
+            name="decimal",
+            precision=10,
+            scale=2,
+        )
+
+        self.array_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        self.nullable_element_array = LogicalType(
+            name="array",
+            element_type=self.nullable_string,
+        )
+
+        self.object_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType(
+                    name="name",
+                    data_type=self.string,
+                    required=True,
+                ),
+                FieldType(
+                    name="nickname",
+                    data_type=self.nullable_string,
+                    required=False,
+                ),
+            ),
+        )
+
+        self.map_type = LogicalType(
+            name="map",
+            key_type=self.string,
+            value_type=self.string,
+        )
+
+        self.name = ir.column(
+            ("identity", "firstName"),
+            self.string,
+        )
+
+        self.age = ir.column(
+            ("age",),
+            self.integer,
+        )
+
+        self.active = ir.column(
+            ("active",),
+            self.boolean,
+        )
+
+    def assert_expression_error(self, callback):
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            callback()
+
+        self.assertEqual(
+            captured.exception.stage,
+            "expression_construction",
+        )
+
+    # ==============================================
+    # 01 - BASE EXPRESSION AND TYPE VALIDATION
+    # ==============================================
+
+    def test_base_expression_cannot_be_instantiated(self):
+
+        self.assert_expression_error(
+            lambda: ir.Expression(
+                data_type=self.string
+            )
+        )
+
+    def test_invalid_logical_type_instance(self):
+
+        self.assert_expression_error(
+            lambda: ir.column(
+                ("name",),
+                "string",
+            )
+        )
+
+    def test_unknown_logical_type_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.column(
+                ("name",),
+                LogicalType(name="unknown"),
+            )
+        )
+
+    def test_invalid_decimal_precision(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(
+                    name="decimal",
+                    precision=39,
+                    scale=2,
+                )
+            )
+        )
+
+    def test_invalid_decimal_scale(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(
+                    name="decimal",
+                    precision=5,
+                    scale=6,
+                )
+            )
+        )
+
+    def test_array_requires_element_type(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(name="array")
+            )
+        )
+
+    def test_map_requires_key_and_value_types(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(name="map")
+            )
+        )
+
+    def test_map_rejects_non_string_keys(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(
+                    name="map",
+                    key_type=self.integer,
+                    value_type=self.string,
+                )
+            )
+        )
+
+    def test_map_rejects_nullable_keys(self):
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(
+                    name="map",
+                    key_type=self.nullable_string,
+                    value_type=self.string,
+                )
+            )
+        )
+
+    def test_duplicate_object_type_fields(self):
+
+        field = FieldType(
+            name="name",
+            data_type=self.string,
+            required=True,
+        )
+
+        self.assert_expression_error(
+            lambda: ir.validate_expression_type(
+                LogicalType(
+                    name="object",
+                    fields=(field, field),
+                )
+            )
+        )
+
+    # ==============================================
+    # 02 - COLUMN EXPRESSIONS
+    # ==============================================
+
+    def test_column_expression_kind(self):
+
+        self.assertEqual(
+            self.name.kind,
+            ir.ExpressionKind.COLUMN,
+        )
+
+    def test_column_expression_path(self):
+
+        self.assertEqual(
+            self.name.path,
+            ("identity", "firstName"),
+        )
+
+    def test_column_expression_pointer(self):
+
+        self.assertEqual(
+            self.name.pointer,
+            "#/properties/identity/properties/firstName",
+        )
+
+    def test_column_expression_spark_path(self):
+
+        self.assertEqual(
+            self.name.spark_path,
+            "`identity`.`firstName`",
+        )
+
+    def test_column_escapes_special_field_names(self):
+
+        expression = ir.column(
+            ("a.b", "x`y"),
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.spark_path,
+            "`a.b`.`x``y`",
+        )
+
+    def test_column_escapes_json_pointer(self):
+
+        expression = ir.column(
+            ("a/b", "x~y"),
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.pointer,
+            "#/properties/a~1b/properties/x~0y",
+        )
+
+    def test_column_rejects_empty_path(self):
+
+        self.assert_expression_error(
+            lambda: ir.column(
+                (),
+                self.string,
+            )
+        )
+
+    def test_column_rejects_non_string_segment(self):
+
+        self.assert_expression_error(
+            lambda: ir.column(
+                ("identity", 10),
+                self.string,
+            )
+        )
+
+    def test_column_path_is_immutable(self):
+
+        path = ["identity", "firstName"]
+
+        expression = ir.column(
+            path,
+            self.string,
+        )
+
+        path.append("unexpected")
+
+        self.assertEqual(
+            expression.path,
+            ("identity", "firstName"),
+        )
+
+    def test_column_rejects_plain_string_path(self):
+
+        self.assert_expression_error(
+            lambda: ir.column(
+                "patientId",
+                self.string,
+            )
+        )
+
+    # ==============================================
+    # 03 - LITERAL EXPRESSIONS
+    # ==============================================
+
+    def test_string_literal(self):
+
+        expression = ir.literal(
+            "patient",
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.value,
+            "patient",
+        )
+
+        self.assertEqual(
+            expression.kind,
+            ir.ExpressionKind.LITERAL,
+        )
+
+    def test_integer_literal(self):
+
+        expression = ir.literal(
+            42,
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.value,
+            42,
+        )
+
+    def test_boolean_literal(self):
+
+        expression = ir.literal(
+            True,
+            self.boolean,
+        )
+
+        self.assertIs(
+            expression.value,
+            True,
+        )
+
+    def test_boolean_is_not_integer_literal(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                True,
+                self.integer,
+            )
+        )
+
+    def test_integer_lower_boundary(self):
+
+        expression = ir.literal(
+            -(2 ** 31),
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.value,
+            -(2 ** 31),
+        )
+
+    def test_integer_upper_boundary(self):
+
+        expression = ir.literal(
+            2 ** 31 - 1,
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.value,
+            2 ** 31 - 1,
+        )
+
+    def test_integer_overflow_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                2 ** 31,
+                self.integer,
+            )
+        )
+
+    def test_integer_underflow_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                -(2 ** 31) - 1,
+                self.integer,
+            )
+        )
+
+    def test_long_upper_boundary(self):
+
+        expression = ir.literal(
+            2 ** 63 - 1,
+            self.long,
+        )
+
+        self.assertEqual(
+            expression.value,
+            2 ** 63 - 1,
+        )
+
+    def test_long_overflow_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                2 ** 63,
+                self.long,
+            )
+        )
+
+    def test_double_literal(self):
+
+        expression = ir.literal(
+            12.5,
+            self.double,
+        )
+
+        self.assertEqual(
+            expression.value,
+            12.5,
+        )
+
+    def test_nan_literal_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                float("nan"),
+                self.double,
+            )
+        )
+
+    def test_infinity_literal_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                float("inf"),
+                self.double,
+            )
+        )
+
+    def test_decimal_literal(self):
+
+        expression = ir.literal(
+            Decimal("123.45"),
+            self.decimal,
+        )
+
+        self.assertEqual(
+            expression.value,
+            Decimal("123.45"),
+        )
+
+    def test_decimal_scale_overflow(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                Decimal("123.456"),
+                self.decimal,
+            )
+        )
+
+    def test_decimal_precision_overflow(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                Decimal("123456789.12"),
+                self.decimal,
+            )
+        )
+
+    def test_non_finite_decimal_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                Decimal("NaN"),
+                self.decimal,
+            )
+        )
+
+    def test_nullable_literal(self):
+
+        expression = ir.literal(
+            None,
+            self.nullable_string,
+        )
+
+        self.assertIsNone(
+            expression.value
+        )
+
+    def test_non_nullable_literal_rejects_null(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                None,
+                self.string,
+            )
+        )
+
+    def test_null_type_accepts_null(self):
+
+        expression = ir.literal(
+            None,
+            self.null_type,
+        )
+
+        self.assertIsNone(
+            expression.value
+        )
+
+    def test_null_type_rejects_non_null_value(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                "unexpected",
+                self.null_type,
+            )
+        )
+
+    def test_incompatible_scalar_literal(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                "123",
+                self.integer,
+            )
+        )
+
+    def test_temporal_literal_requires_explicit_cast(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                "2026-12-21",
+                LogicalType(name="date"),
+            )
+        )
+
+    def test_array_literal(self):
+
+        expression = ir.literal(
+            ["a", "b"],
+            self.array_type,
+        )
+
+        self.assertEqual(
+            expression.value,
+            ("a", "b"),
+        )
+
+    def test_empty_typed_array_literal(self):
+
+        expression = ir.literal(
+            [],
+            self.array_type,
+        )
+
+        self.assertEqual(
+            expression.value,
+            (),
+        )
+
+    def test_array_literal_rejects_invalid_element(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                ["a", 10],
+                self.array_type,
+            )
+        )
+
+    def test_array_literal_rejects_null_element(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                ["a", None],
+                self.array_type,
+            )
+        )
+
+    def test_array_literal_accepts_nullable_element(self):
+
+        expression = ir.literal(
+            ["a", None],
+            self.nullable_element_array,
+        )
+
+        self.assertEqual(
+            expression.value,
+            ("a", None),
+        )
+
+    def test_object_literal(self):
+
+        expression = ir.literal(
+            {
+                "name": "Alice",
+                "nickname": None,
+            },
+            self.object_type,
+        )
+
+        self.assertEqual(
+            expression.value["name"],
+            "Alice",
+        )
+
+    def test_object_literal_allows_missing_optional_field(self):
+
+        expression = ir.literal(
+            {"name": "Alice"},
+            self.object_type,
+        )
+
+        self.assertNotIn(
+            "nickname",
+            expression.value,
+        )
+
+    def test_object_literal_rejects_missing_required_field(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                {"nickname": "A"},
+                self.object_type,
+            )
+        )
+
+    def test_object_literal_rejects_extra_field(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                {
+                    "name": "Alice",
+                    "unexpected": "value",
+                },
+                self.object_type,
+            )
+        )
+
+    def test_map_literal(self):
+
+        expression = ir.literal(
+            {"department": "engineering"},
+            self.map_type,
+        )
+
+        self.assertEqual(
+            expression.value["department"],
+            "engineering",
+        )
+
+    def test_map_literal_rejects_non_string_key(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                {10: "engineering"},
+                self.map_type,
+            )
+        )
+
+    def test_map_literal_rejects_invalid_value(self):
+
+        self.assert_expression_error(
+            lambda: ir.literal(
+                {"department": 10},
+                self.map_type,
+            )
+        )
+
+    def test_empty_typed_map_literal(self):
+
+        expression = ir.literal(
+            {},
+            self.map_type,
+        )
+
+        self.assertEqual(
+            len(expression.value),
+            0,
+        )
+
+    def test_literal_isolated_from_original_list(self):
+
+        original = ["a", "b"]
+
+        expression = ir.literal(
+            original,
+            self.array_type,
+        )
+
+        original.append("c")
+
+        self.assertEqual(
+            expression.value,
+            ("a", "b"),
+        )
+
+    def test_literal_mapping_is_immutable(self):
+
+        expression = ir.literal(
+            {"name": "Alice"},
+            self.object_type,
+        )
+
+        with self.assertRaises(TypeError):
+
+            expression.value["name"] = "Bob"
+
+    # ==============================================
+    # 04 - NATIVE AND SCHEMA ARGUMENTS
+    # ==============================================
+
+    def test_native_integer_argument(self):
+
+        argument = ir.native(10)
+
+        self.assertEqual(
+            argument.value,
+            10,
+        )
+
+        self.assertNotIsInstance(
+            argument,
+            ir.Expression,
+        )
+
+    def test_native_string_argument(self):
+
+        argument = ir.native(" ")
+
+        self.assertEqual(
+            argument.value,
+            " ",
+        )
+
+    def test_native_options_mapping(self):
+
+        argument = ir.native(
+            {"mode": "FAILFAST"}
+        )
+
+        self.assertEqual(
+            argument.value["mode"],
+            "FAILFAST",
+        )
+
+    def test_native_nested_values_are_immutable(self):
+
+        original = {
+            "options": ["a", "b"]
+        }
+
+        argument = ir.native(original)
+
+        original["options"].append("c")
+
+        self.assertEqual(
+            argument.value["options"],
+            ("a", "b"),
+        )
+
+    def test_native_callable_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.native(
+                lambda: None
+            )
+        )
+
+    def test_native_arbitrary_object_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.native(object())
+        )
+
+    def test_native_argument_serialization(self):
+
+        self.assertEqual(
+            ir.native(10).to_dict(),
+            {
+                "kind": "native_argument",
+                "value": 10,
+            },
+        )
+
+    def test_object_schema_argument(self):
+
+        argument = ir.schema_argument(
+            self.object_type
+        )
+
+        self.assertEqual(
+            argument.data_type,
+            self.object_type,
+        )
+
+    def test_array_schema_argument(self):
+
+        argument = ir.schema_argument(
+            self.array_type
+        )
+
+        self.assertEqual(
+            argument.data_type.name,
+            "array",
+        )
+
+    def test_map_schema_argument(self):
+
+        argument = ir.schema_argument(
+            self.map_type
+        )
+
+        self.assertEqual(
+            argument.data_type.name,
+            "map",
+        )
+
+    def test_scalar_schema_argument_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.schema_argument(
+                self.string
+            )
+        )
+
+    # ==============================================
+    # 05 - NODE REFERENCES
+    # ==============================================
+
+    def test_node_reference(self):
+
+        expression = ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.node_id,
+            "n1",
+        )
+
+        self.assertEqual(
+            expression.kind,
+            ir.ExpressionKind.NODE_REFERENCE,
+        )
+
+    def test_empty_node_reference_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.node_reference(
+                "",
+                self.string,
+            )
+        )
+
+    def test_node_reference_is_symbolic_leaf(self):
+
+        expression = ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (),
+        )
+
+    # ==============================================
+    # 06 - FUNCTION EXPRESSIONS
+    # ==============================================
+
+    def test_upper_function(self):
+
+        expression = ir.function(
+            "upper",
+            self.name,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            expression.function,
+            "upper",
+        )
+
+        self.assertEqual(
+            expression.children,
+            (self.name,),
+        )
+
+    def test_substring_native_arguments(self):
+
+        expression = ir.function(
+            "substring",
+            self.name,
+            ir.native(1),
+            ir.native(10),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            len(expression.arguments),
+            3,
+        )
+
+        self.assertIsInstance(
+            expression.arguments[1],
+            ir.NativeArgument,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (self.name,),
+        )
+
+    def test_concat_variadic_arguments(self):
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            self.name,
+            ir.literal("Smith", self.string),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            len(expression.arguments),
+            3,
+        )
+
+        self.assertEqual(
+            len(expression.children),
+            2,
+        )
+
+    def test_zero_argument_function(self):
+
+        expression = ir.function(
+            "current_date",
+            data_type=LogicalType(name="date"),
+        )
+
+        self.assertEqual(
+            expression.arguments,
+            (),
+        )
+
+    def test_function_schema_argument(self):
+
+        expression = ir.function(
+            "from_json",
+            self.name,
+            ir.schema_argument(self.object_type),
+            data_type=self.object_type,
+        )
+
+        self.assertIsInstance(
+            expression.arguments[1],
+            ir.SchemaArgument,
+        )
+
+    def test_function_keyword_arguments(self):
+
+        expression = ir.function(
+            "from_json",
+            self.name,
+            ir.schema_argument(self.object_type),
+            data_type=self.object_type,
+            keyword_arguments={
+                "options": ir.native({
+                    "mode": "FAILFAST",
+                })
+            },
+        )
+
+        self.assertEqual(
+            expression.keyword_arguments[0][0],
+            "options",
+        )
+
+    def test_unknown_function_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.function(
+                "unknown_function",
+                self.name,
+                data_type=self.string,
+            )
+        )
+
+    def test_eval_function_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.function(
+                "eval",
+                self.name,
+                data_type=self.string,
+            )
+        )
+
+    def test_raw_function_argument_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.function(
+                "substring",
+                self.name,
+                1,
+                10,
+                data_type=self.string,
+            )
+        )
+
+    def test_duplicate_keyword_arguments_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.FunctionExpression(
+                function="from_json",
+                arguments=(self.name,),
+                keyword_arguments=(
+                    ("options", ir.native({})),
+                    ("options", ir.native({})),
+                ),
+                data_type=self.object_type,
+            )
+        )
+
+    def test_invalid_keyword_argument_name_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.FunctionExpression(
+                function="upper",
+                arguments=(self.name,),
+                keyword_arguments=(
+                    ("invalid-name", ir.native(1)),
+                ),
+                data_type=self.string,
+            )
+        )
+
+    def test_column_method(self):
+
+        expression = ir.column_method(
+            self.name,
+            "contains",
+            ir.native("Alice"),
+            data_type=self.boolean,
+        )
+
+        self.assertEqual(
+            expression.receiver,
+            self.name,
+        )
+
+        self.assertEqual(
+            expression.function,
+            "contains",
+        )
+
+    def test_unknown_column_method_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.column_method(
+                self.name,
+                "unknown_method",
+                data_type=self.string,
+            )
+        )
+
+    def test_dunder_column_method_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.column_method(
+                self.name,
+                "__class__",
+                data_type=self.string,
+            )
+        )
+
+    # ==============================================
+    # 07 - CAST EXPRESSIONS
+    # ==============================================
+
+    def test_strict_cast(self):
+
+        expression = ir.cast(
+            self.name,
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.mode,
+            ir.CastMode.STRICT,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.integer,
+        )
+
+    def test_safe_cast(self):
+
+        nullable_integer = LogicalType(
+            name="integer",
+            nullable=True,
+        )
+
+        expression = ir.cast(
+            self.name,
+            nullable_integer,
+            mode=ir.CastMode.SAFE,
+        )
+
+        self.assertEqual(
+            expression.mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_safe_cast_requires_nullable_output(self):
+
+        self.assert_expression_error(
+            lambda: ir.cast(
+                self.name,
+                self.integer,
+                mode=ir.CastMode.SAFE,
+            )
+        )
+
+    def test_invalid_cast_mode_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.cast(
+                self.name,
+                self.integer,
+                mode="unknown",
+            )
+        )
+
+    def test_cast_retains_operand(self):
+
+        expression = ir.cast(
+            self.age,
+            self.long,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (self.age,),
+        )
+
+    # ==============================================
+    # 08 - BINARY AND UNARY EXPRESSIONS
+    # ==============================================
+
+    def test_numeric_addition(self):
+
+        expression = ir.binary(
+            ir.BinaryOperator.ADD,
+            self.age,
+            ir.literal(10, self.integer),
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.operator,
+            ir.BinaryOperator.ADD,
+        )
+
+    def test_numeric_arithmetic_rejects_string(self):
+
+        self.assert_expression_error(
+            lambda: ir.binary(
+                ir.BinaryOperator.ADD,
+                self.name,
+                self.age,
+                self.integer,
+            )
+        )
+
+    def test_numeric_arithmetic_rejects_boolean_output(self):
+
+        self.assert_expression_error(
+            lambda: ir.binary(
+                ir.BinaryOperator.ADD,
+                self.age,
+                self.age,
+                self.boolean,
+            )
+        )
+
+    def test_comparison_expression(self):
+
+        expression = ir.binary(
+            ir.BinaryOperator.GREATER_THAN,
+            self.age,
+            ir.literal(18, self.integer),
+            self.boolean,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.boolean,
+        )
+
+    def test_comparison_requires_boolean_output(self):
+
+        self.assert_expression_error(
+            lambda: ir.binary(
+                ir.BinaryOperator.EQUAL,
+                self.age,
+                self.age,
+                self.integer,
+            )
+        )
+
+    def test_boolean_and(self):
+
+        expression = ir.binary(
+            ir.BinaryOperator.AND,
+            self.active,
+            ir.literal(True, self.boolean),
+            self.boolean,
+        )
+
+        self.assertEqual(
+            expression.operator,
+            ir.BinaryOperator.AND,
+        )
+
+    def test_boolean_or(self):
+
+        expression = ir.binary(
+            ir.BinaryOperator.OR,
+            self.active,
+            ir.literal(False, self.boolean),
+            self.boolean,
+        )
+
+        self.assertEqual(
+            expression.operator,
+            ir.BinaryOperator.OR,
+        )
+
+    def test_boolean_operator_rejects_numeric_operand(self):
+
+        self.assert_expression_error(
+            lambda: ir.binary(
+                ir.BinaryOperator.AND,
+                self.active,
+                self.age,
+                self.boolean,
+            )
+        )
+
+    def test_invalid_binary_operator_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.binary(
+                "**",
+                self.age,
+                self.age,
+                self.integer,
+            )
+        )
+
+    def test_unary_not(self):
+
+        expression = ir.unary(
+            ir.UnaryOperator.NOT,
+            self.active,
+            self.boolean,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (self.active,),
+        )
+
+    def test_unary_not_rejects_numeric_operand(self):
+
+        self.assert_expression_error(
+            lambda: ir.unary(
+                ir.UnaryOperator.NOT,
+                self.age,
+                self.boolean,
+            )
+        )
+
+    def test_unary_negation(self):
+
+        expression = ir.unary(
+            ir.UnaryOperator.NEGATE,
+            self.age,
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.operator,
+            ir.UnaryOperator.NEGATE,
+        )
+
+    def test_unary_negation_rejects_string(self):
+
+        self.assert_expression_error(
+            lambda: ir.unary(
+                ir.UnaryOperator.NEGATE,
+                self.name,
+                self.string,
+            )
+        )
+
+    def test_invalid_unary_operator_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.unary(
+                "unknown",
+                self.age,
+                self.integer,
+            )
+        )
+
+    # ==============================================
+    # 09 - CONDITIONAL EXPRESSIONS
+    # ==============================================
+
+    def test_if_else_expression(self):
+
+        expression = ir.conditional(
+            self.active,
+            ir.literal("yes", self.string),
+            ir.literal("no", self.string),
+            self.string,
+        )
+
+        self.assertEqual(
+            len(expression.branches),
+            1,
+        )
+
+        self.assertEqual(
+            expression.otherwise.value,
+            "no",
+        )
+
+    def test_multiple_conditional_branches(self):
+
+        expression = ir.ConditionalExpression(
+            branches=(
+                ir.ConditionalBranch(
+                    self.active,
+                    ir.literal("A", self.string),
+                ),
+                ir.ConditionalBranch(
+                    ir.literal(False, self.boolean),
+                    ir.literal("B", self.string),
+                ),
+            ),
+            otherwise=ir.literal(
+                "C",
+                self.string,
+            ),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            len(expression.branches),
+            2,
+        )
+
+        self.assertEqual(
+            len(expression.children),
+            5,
+        )
+
+    def test_empty_conditional_branches_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.ConditionalExpression(
+                branches=(),
+                otherwise=self.name,
+                data_type=self.string,
+            )
+        )
+
+    def test_conditional_requires_boolean_condition(self):
+
+        self.assert_expression_error(
+            lambda: ir.conditional(
+                self.age,
+                self.name,
+                self.name,
+                self.string,
+            )
+        )
+
+    def test_conditional_rejects_incompatible_branch(self):
+
+        self.assert_expression_error(
+            lambda: ir.conditional(
+                self.active,
+                self.name,
+                self.age,
+                self.string,
+            )
+        )
+
+    def test_conditional_accepts_nullable_result(self):
+
+        expression = ir.conditional(
+            self.active,
+            self.name,
+            ir.literal(None, self.null_type),
+            self.nullable_string,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_conditional_rejects_null_non_nullable_output(self):
+
+        self.assert_expression_error(
+            lambda: ir.conditional(
+                self.active,
+                self.name,
+                ir.literal(None, self.null_type),
+                self.string,
+            )
+        )
+
+    def test_conditional_rejects_nullable_branch(self):
+
+        self.assert_expression_error(
+            lambda: ir.conditional(
+                self.active,
+                ir.column(
+                    ("nickname",),
+                    self.nullable_string,
+                ),
+                self.name,
+                self.string,
+            )
+        )
+
+    def test_conditional_accepts_failure_branch(self):
+
+        expression = ir.conditional(
+            self.active,
+            self.name,
+            ir.failure(
+                "Invalid patient",
+                self.string,
+            ),
+            self.string,
+        )
+
+        self.assertIsInstance(
+            expression.otherwise,
+            ir.FailureExpression,
+        )
+
+    # ==============================================
+    # 10 - FIELD EXPRESSIONS
+    # ==============================================
+
+    def test_extract_object_field(self):
+
+        source = ir.column(
+            ("details",),
+            self.object_type,
+        )
+
+        expression = ir.FieldExpression(
+            value=source,
+            field_name="name",
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            expression.field_name,
+            "name",
+        )
+
+    def test_extract_optional_field(self):
+
+        expression = ir.FieldExpression(
+            value=ir.column(
+                ("details",),
+                self.object_type,
+            ),
+            field_name="nickname",
+            data_type=self.nullable_string,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_extract_unknown_field_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.FieldExpression(
+                value=ir.column(
+                    ("details",),
+                    self.object_type,
+                ),
+                field_name="unknown",
+                data_type=self.string,
+            )
+        )
+
+    def test_extract_field_from_scalar_rejected(self):
+
+        self.assert_expression_error(
+            lambda: ir.FieldExpression(
+                value=self.name,
+                field_name="name",
+                data_type=self.string,
+            )
+        )
+
+    def test_extract_field_type_mismatch(self):
+
+        self.assert_expression_error(
+            lambda: ir.FieldExpression(
+                value=ir.column(
+                    ("details",),
+                    self.object_type,
+                ),
+                field_name="name",
+                data_type=self.integer,
+            )
+        )
+
+    def test_optional_field_requires_nullable_output(self):
+
+        self.assert_expression_error(
+            lambda: ir.FieldExpression(
+                value=ir.column(
+                    ("details",),
+                    self.object_type,
+                ),
+                field_name="nickname",
+                data_type=self.string,
+            )
+        )
+
+    def test_nullable_parent_requires_nullable_field_output(self):
+
+        nullable_object = LogicalType(
+            name="object",
+            nullable=True,
+            fields=self.object_type.fields,
+        )
+
+        self.assert_expression_error(
+            lambda: ir.FieldExpression(
+                value=ir.column(
+                    ("details",),
+                    nullable_object,
+                ),
+                field_name="name",
+                data_type=self.string,
+            )
+        )
+
+    # ==============================================
+    # 11 - ARRAY EXPRESSIONS
+    # ==============================================
+
+    def test_construct_array(self):
+
+        expression = ir.ArrayExpression(
+            elements=(
+                self.name,
+                ir.literal("Smith", self.string),
+            ),
+            data_type=self.array_type,
+        )
+
+        self.assertEqual(
+            len(expression.elements),
+            2,
+        )
+
+    def test_construct_empty_array(self):
+
+        expression = ir.ArrayExpression(
+            elements=(),
+            data_type=self.array_type,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (),
+        )
+
+    def test_array_expression_requires_array_type(self):
+
+        self.assert_expression_error(
+            lambda: ir.ArrayExpression(
+                elements=(self.name,),
+                data_type=self.string,
+            )
+        )
+
+    def test_array_expression_rejects_incompatible_element(self):
+
+        self.assert_expression_error(
+            lambda: ir.ArrayExpression(
+                elements=(self.name, self.age),
+                data_type=self.array_type,
+            )
+        )
+
+    def test_array_expression_rejects_null_element(self):
+
+        self.assert_expression_error(
+            lambda: ir.ArrayExpression(
+                elements=(
+                    self.name,
+                    ir.literal(None, self.null_type),
+                ),
+                data_type=self.array_type,
+            )
+        )
+
+    def test_array_expression_accepts_null_element(self):
+
+        expression = ir.ArrayExpression(
+            elements=(
+                self.name,
+                ir.literal(None, self.null_type),
+            ),
+            data_type=self.nullable_element_array,
+        )
+
+        self.assertEqual(
+            len(expression.elements),
+            2,
+        )
+
+    def test_array_expression_rejects_nullable_element(self):
+
+        self.assert_expression_error(
+            lambda: ir.ArrayExpression(
+                elements=(
+                    ir.column(
+                        ("nickname",),
+                        self.nullable_string,
+                    ),
+                ),
+                data_type=self.array_type,
+            )
+        )
+
+    def test_array_expression_freezes_elements(self):
+
+        elements = [self.name]
+
+        expression = ir.ArrayExpression(
+            elements=elements,
+            data_type=self.array_type,
+        )
+
+        elements.append(self.name)
+
+        self.assertEqual(
+            len(expression.elements),
+            1,
+        )
+
+    # ==============================================
+    # 12 - STRUCT EXPRESSIONS
+    # ==============================================
+
+    def make_struct_fields(self):
+
+        return (
+            ir.NamedExpression(
+                "name",
+                self.name,
+            ),
+            ir.NamedExpression(
+                "nickname",
+                ir.literal(
+                    None,
+                    self.nullable_string,
+                ),
+            ),
+        )
+
+    def test_construct_struct(self):
+
+        expression = ir.StructExpression(
+            fields=self.make_struct_fields(),
+            data_type=self.object_type,
+        )
+
+        self.assertEqual(
+            len(expression.fields),
+            2,
+        )
+
+    def test_struct_preserves_field_order(self):
+
+        expression = ir.StructExpression(
+            fields=self.make_struct_fields(),
+            data_type=self.object_type,
+        )
+
+        self.assertEqual(
+            tuple(
+                field.name
+                for field in expression.fields
+            ),
+            ("name", "nickname"),
+        )
+
+    def test_struct_rejects_duplicate_fields(self):
+
+        field = ir.NamedExpression(
+            "name",
+            self.name,
+        )
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=(field, field),
+                data_type=self.object_type,
+            )
+        )
+
+    def test_struct_rejects_wrong_field_order(self):
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=tuple(
+                    reversed(
+                        self.make_struct_fields()
+                    )
+                ),
+                data_type=self.object_type,
+            )
+        )
+
+    def test_struct_rejects_missing_field(self):
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=(
+                    ir.NamedExpression(
+                        "name",
+                        self.name,
+                    ),
+                ),
+                data_type=self.object_type,
+            )
+        )
+
+    def test_struct_rejects_field_type_mismatch(self):
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=(
+                    ir.NamedExpression(
+                        "name",
+                        self.age,
+                    ),
+                    self.make_struct_fields()[1],
+                ),
+                data_type=self.object_type,
+            )
+        )
+
+    def test_struct_requires_object_type(self):
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=self.make_struct_fields(),
+                data_type=self.string,
+            )
+        )
+
+    def test_struct_rejects_nullable_required_field(self):
+
+        self.assert_expression_error(
+            lambda: ir.StructExpression(
+                fields=(
+                    ir.NamedExpression(
+                        "name",
+                        ir.column(
+                            ("name",),
+                            self.nullable_string,
+                        ),
+                    ),
+                    self.make_struct_fields()[1],
+                ),
+                data_type=self.object_type,
+            )
+        )
+
+    # ==============================================
+    # 13 - MAP EXPRESSIONS
+    # ==============================================
+
+    def test_construct_map(self):
+
+        expression = ir.MapExpression(
+            entries=(
+                ir.MapEntry(
+                    ir.literal("name", self.string),
+                    self.name,
+                ),
+            ),
+            data_type=self.map_type,
+        )
+
+        self.assertEqual(
+            len(expression.entries),
+            1,
+        )
+
+        self.assertEqual(
+            len(expression.children),
+            2,
+        )
+
+    def test_construct_empty_map(self):
+
+        expression = ir.MapExpression(
+            entries=(),
+            data_type=self.map_type,
+        )
+
+        self.assertEqual(
+            expression.children,
+            (),
+        )
+
+    def test_map_rejects_non_string_key(self):
+
+        self.assert_expression_error(
+            lambda: ir.MapEntry(
+                self.age,
+                self.name,
+            )
+        )
+
+    def test_map_rejects_null_literal_key(self):
+
+        self.assert_expression_error(
+            lambda: ir.MapExpression(
+                entries=(
+                    ir.MapEntry(
+                        ir.literal(
+                            None,
+                            self.nullable_string,
+                        ),
+                        self.name,
+                    ),
+                ),
+                data_type=self.map_type,
+            )
+        )
+
+    def test_map_rejects_duplicate_literal_keys(self):
+
+        key = ir.literal(
+            "name",
+            self.string,
+        )
+
+        self.assert_expression_error(
+            lambda: ir.MapExpression(
+                entries=(
+                    ir.MapEntry(key, self.name),
+                    ir.MapEntry(key, self.name),
+                ),
+                data_type=self.map_type,
+            )
+        )
+
+    def test_map_rejects_incompatible_value(self):
+
+        self.assert_expression_error(
+            lambda: ir.MapExpression(
+                entries=(
+                    ir.MapEntry(
+                        ir.literal("age", self.string),
+                        self.age,
+                    ),
+                ),
+                data_type=self.map_type,
+            )
+        )
+
+    def test_map_accepts_dynamic_key(self):
+
+        expression = ir.MapExpression(
+            entries=(
+                ir.MapEntry(
+                    ir.column(
+                        ("dynamicKey",),
+                        self.nullable_string,
+                    ),
+                    self.name,
+                ),
+            ),
+            data_type=self.map_type,
+        )
+
+        self.assertEqual(
+            len(expression.entries),
+            1,
+        )
+
+    def test_map_rejects_nullable_value(self):
+
+        self.assert_expression_error(
+            lambda: ir.MapExpression(
+                entries=(
+                    ir.MapEntry(
+                        ir.literal("name", self.string),
+                        ir.literal(
+                            None,
+                            self.nullable_string,
+                        ),
+                    ),
+                ),
+                data_type=self.map_type,
+            )
+        )
+
+    def test_map_requires_map_type(self):
+
+        self.assert_expression_error(
+            lambda: ir.MapExpression(
+                entries=(),
+                data_type=self.string,
+            )
+        )
+
+    # ==============================================
+    # 14 - ALIAS AND FAILURE EXPRESSIONS
+    # ==============================================
+
+    def test_alias_expression(self):
+
+        expression = ir.alias(
+            self.name,
+            "given",
+        )
+
+        self.assertEqual(
+            expression.name,
+            "given",
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.string,
+        )
+
+    def test_alias_cannot_change_type(self):
+
+        self.assert_expression_error(
+            lambda: ir.AliasExpression(
+                value=self.name,
+                name="given",
+                data_type=self.integer,
+            )
+        )
+
+    def test_failure_expression(self):
+
+        expression = ir.failure(
+            "Invalid input",
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.kind,
+            ir.ExpressionKind.FAILURE,
+        )
+
+        self.assertEqual(
+            expression.message,
+            "Invalid input",
+        )
+
+    def test_failure_requires_message(self):
+
+        self.assert_expression_error(
+            lambda: ir.failure(
+                "",
+                self.string,
+            )
+        )
+
+    # ==============================================
+    # 15 - TYPE SHAPE UTILITIES
+    # ==============================================
+
+    def test_same_type_shape_ignores_nullability(self):
+
+        self.assertTrue(
+            ir.same_type_shape(
+                self.string,
+                self.nullable_string,
+            )
+        )
+
+    def test_same_type_shape_rejects_widening(self):
+
+        self.assertFalse(
+            ir.same_type_shape(
+                self.integer,
+                self.long,
+            )
+        )
+
+    def test_same_type_shape_checks_decimal_scale(self):
+
+        self.assertFalse(
+            ir.same_type_shape(
+                self.decimal,
+                LogicalType(
+                    name="decimal",
+                    precision=10,
+                    scale=3,
+                ),
+            )
+        )
+
+    def test_same_type_shape_recurses_into_arrays(self):
+
+        self.assertTrue(
+            ir.same_type_shape(
+                self.array_type,
+                self.nullable_element_array,
+            )
+        )
+
+    def test_same_type_shape_rejects_array_element_mismatch(self):
+
+        self.assertFalse(
+            ir.same_type_shape(
+                self.array_type,
+                LogicalType(
+                    name="array",
+                    element_type=self.integer,
+                ),
+            )
+        )
+
+    def test_same_type_shape_checks_object_field_order(self):
+
+        reversed_object = LogicalType(
+            name="object",
+            fields=tuple(
+                reversed(self.object_type.fields)
+            ),
+        )
+
+        self.assertFalse(
+            ir.same_type_shape(
+                self.object_type,
+                reversed_object,
+            )
+        )
+
+    def test_same_type_shape_checks_map_value_type(self):
+
+        self.assertFalse(
+            ir.same_type_shape(
+                self.map_type,
+                LogicalType(
+                    name="map",
+                    key_type=self.string,
+                    value_type=self.integer,
+                ),
+            )
+        )
+
+    # ==============================================
+    # 16 - SERIALIZATION AND IMMUTABILITY
+    # ==============================================
+
+    def test_column_serialization(self):
+
+        result = self.name.to_dict()
+
+        self.assertEqual(
+            result["kind"],
+            "column",
+        )
+
+        self.assertEqual(
+            result["path"],
+            ["identity", "firstName"],
+        )
+
+        self.assertEqual(
+            result["data_type"]["type"],
+            "string",
+        )
+
+    def test_decimal_serialization_preserves_precision(self):
+
+        expression = ir.literal(
+            Decimal("123.40"),
+            self.decimal,
+        )
+
+        self.assertEqual(
+            expression.to_dict()["value"],
+            "123.40",
+        )
+
+    def test_complex_literal_serialization(self):
+
+        expression = ir.literal(
+            {
+                "name": "Alice",
+                "nickname": None,
+            },
+            self.object_type,
+        )
+
+        result = expression.to_dict()
+
+        self.assertEqual(
+            result["value"],
+            {
+                "name": "Alice",
+                "nickname": None,
+            },
+        )
+
+    def test_function_serialization_is_json_compatible(self):
+
+        expression = ir.function(
+            "substring",
+            self.name,
+            ir.native(1),
+            ir.native(10),
+            data_type=self.string,
+        )
+
+        serialized = json.dumps(
+            expression.to_dict(),
+            allow_nan=False,
+        )
+
+        result = json.loads(serialized)
+
+        self.assertEqual(
+            result["function"],
+            "substring",
+        )
+
+    def test_expression_serialization_is_deterministic(self):
+
+        expression = ir.function(
+            "upper",
+            self.name,
+            data_type=self.string,
+        )
+
+        first = json.dumps(
+            expression.to_dict()
+        )
+
+        second = json.dumps(
+            expression.to_dict()
+        )
+
+        self.assertEqual(
+            first,
+            second,
+        )
+
+    def test_expression_is_frozen(self):
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            self.name.path = ("changed",)
+
+    def test_native_argument_is_frozen(self):
+
+        argument = ir.native(10)
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            argument.value = 20
+
+    def test_nested_logical_type_serialization(self):
+
+        result = ir.logical_type_to_dict(
+            self.object_type
+        )
+
+        self.assertEqual(
+            result["type"],
+            "object",
+        )
+
+        self.assertEqual(
+            result["fields"][0]["name"],
+            "name",
+        )
+
+        self.assertTrue(
+            result["fields"][1]["data_type"]["nullable"]
+        )
+
+    def test_freeze_and_thaw_nested_values(self):
+
+        original = {
+            "values": [
+                1,
+                True,
+                None,
+                {"name": "Alice"},
+            ]
+        }
+
+        frozen = ir.freeze_value(original)
+
+        restored = ir.thaw_value(frozen)
+
+        self.assertEqual(
+            restored,
+            original,
+        )
+
+    def test_serialized_value_does_not_mutate_expression(self):
+
+        expression = ir.literal(
+            ["a", "b"],
+            self.array_type,
+        )
+
+        serialized = expression.to_dict()
+
+        serialized["value"].append("c")
+
+        self.assertEqual(
+            expression.value,
+            ("a", "b"),
+        )
+
+    # ==============================================
+    # 17 - EXPRESSION GRAPH TRAVERSAL
+    # ==============================================
+
+    def test_walk_expression_preorder(self):
+
+        trimmed = ir.function(
+            "trim",
+            self.name,
+            data_type=self.string,
+        )
+
+        upper = ir.function(
+            "upper",
+            trimmed,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.walk_expression(upper),
+            (upper, trimmed, self.name),
+        )
+
+    def test_walk_expression_preserves_shared_occurrences(self):
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            self.name,
+            self.name,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_expression_count(expression),
+            3,
+        )
+
+    def test_unique_traversal_deduplicates_shared_objects(self):
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            self.name,
+            self.name,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_expression_count(
+                expression,
+                unique=True,
+            ),
+            2,
+        )
+
+    def test_source_path_extraction(self):
+
+        last_name = ir.column(
+            ("identity", "lastName"),
+            self.nullable_string,
+        )
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            self.name,
+            last_name,
+            self.name,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_source_paths(expression),
+            (
+                ("identity", "firstName"),
+                ("identity", "lastName"),
+            ),
+        )
+
+    def test_node_reference_extraction(self):
+
+        first = ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        second = ir.node_reference(
+            "n2",
+            self.string,
+        )
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            first,
+            second,
+            first,
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_node_references(expression),
+            ("n1", "n2"),
+        )
+
+    def test_symbolic_references_are_not_expanded(self):
+
+        expression = ir.node_reference(
+            "n1",
+            self.string,
+        )
+
+        self.assertEqual(
+            ir.get_source_paths(expression),
+            (),
+        )
+
+        self.assertEqual(
+            ir.get_expression_depth(expression),
+            1,
+        )
+
+    def test_expression_depth(self):
+
+        expression = ir.function(
+            "upper",
+            ir.function(
+                "trim",
+                self.name,
+                data_type=self.string,
+            ),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_expression_depth(expression),
+            3,
+        )
+
+    def test_conditional_traversal(self):
+
+        expression = ir.conditional(
+            self.active,
+            self.name,
+            ir.literal("unknown", self.string),
+            self.string,
+        )
+
+        self.assertEqual(
+            ir.get_expression_count(expression),
+            4,
+        )
+
+    def test_struct_traversal(self):
+
+        expression = ir.StructExpression(
+            fields=self.make_struct_fields(),
+            data_type=self.object_type,
+        )
+
+        self.assertEqual(
+            ir.get_expression_count(expression),
+            3,
+        )
+
+    def test_map_traversal(self):
+
+        expression = ir.MapExpression(
+            entries=(
+                ir.MapEntry(
+                    ir.literal("name", self.string),
+                    self.name,
+                ),
+            ),
+            data_type=self.map_type,
+        )
+
+        self.assertEqual(
+            ir.get_expression_count(expression),
+            3,
+        )
+
+    # ==============================================
+    # 18 - COMPOSITE EXPRESSION SCENARIOS
+    # ==============================================
+
+    def test_patient_name_transformation(self):
+
+        last_name = ir.column(
+            ("identity", "lastName"),
+            self.nullable_string,
+        )
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            self.name,
+            last_name,
+            data_type=self.string,
+        )
+
+        result = expression.to_dict()
+
+        self.assertEqual(
+            result["function"],
+            "concat_ws",
+        )
+
+        self.assertEqual(
+            len(ir.get_source_paths(expression)),
+            2,
+        )
+
+        self.assertFalse(
+            expression.data_type.nullable
+        )
+
+    def test_symbolic_transformation_chain(self):
+
+        node1 = ir.function(
+            "trim",
+            self.name,
+            data_type=self.string,
+        )
+
+        node2 = ir.function(
+            "upper",
+            ir.node_reference("n1", self.string),
+            data_type=self.string,
+        )
+
+        node3 = ir.function(
+            "concat_ws",
+            ir.native(" "),
+            ir.node_reference("n2", self.string),
+            ir.literal("Smith", self.string),
+            data_type=self.string,
+        )
+
+        self.assertEqual(
+            ir.get_node_references(node1),
+            (),
+        )
+
+        self.assertEqual(
+            ir.get_node_references(node2),
+            ("n1",),
+        )
+
+        self.assertEqual(
+            ir.get_node_references(node3),
+            ("n2",),
+        )
+
+    def test_numeric_runtime_failure_guard(self):
+
+        negative = ir.binary(
+            ir.BinaryOperator.LESS_THAN,
+            self.age,
+            ir.literal(0, self.integer),
+            self.boolean,
+        )
+
+        expression = ir.conditional(
+            negative,
+            ir.failure(
+                "Negative square root input",
+                self.double,
+            ),
+            ir.function(
+                "sqrt",
+                self.age,
+                data_type=self.double,
+            ),
+            self.double,
+        )
+
+        self.assertIsInstance(
+            expression.branches[0].value,
+            ir.FailureExpression,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.double,
+        )
+
+    def test_value_mapping_expression(self):
+
+        condition = ir.binary(
+            ir.BinaryOperator.EQUAL,
+            self.name,
+            ir.literal("A", self.string),
+            self.boolean,
+        )
+
+        expression = ir.conditional(
+            condition,
+            ir.literal("Active", self.string),
+            ir.literal("Unknown", self.string),
+            self.string,
+        )
+
+        result = expression.to_dict()
+
+        self.assertEqual(
+            result["kind"],
+            "conditional",
+        )
+
+        self.assertEqual(
+            result["branches"][0]["value"]["value"],
+            "Active",
+        )
+
+    def test_nested_target_object_expression(self):
+
+        patient_type = LogicalType(
+            name="object",
+            fields=(
+                FieldType(
+                    name="given",
+                    data_type=self.string,
+                    required=True,
+                ),
+                FieldType(
+                    name="family",
+                    data_type=self.nullable_string,
+                    required=True,
+                ),
+            ),
+        )
+
+        expression = ir.StructExpression(
+            fields=(
+                ir.NamedExpression(
+                    "given",
+                    self.name,
+                ),
+                ir.NamedExpression(
+                    "family",
+                    ir.column(
+                        ("identity", "lastName"),
+                        self.nullable_string,
+                    ),
+                ),
+            ),
+            data_type=patient_type,
+        )
+
+        aliased = ir.alias(
+            expression,
+            "name",
+        )
+
+        self.assertEqual(
+            aliased.name,
+            "name",
+        )
+
+        self.assertEqual(
+            len(ir.get_source_paths(aliased)),
+            2,
+        )
+
+        self.assertEqual(
+            ir.get_expression_depth(aliased),
+            3,
+        )
+
+    def test_parse_json_expression_with_options(self):
+
+        expression = ir.function(
+            "from_json",
+            ir.column(
+                ("payload",),
+                self.string,
+            ),
+            ir.schema_argument(
+                self.object_type
+            ),
+            data_type=self.object_type,
+            keyword_arguments={
+                "options": ir.native({
+                    "mode": "FAILFAST",
+                })
+            },
+        )
+
+        result = expression.to_dict()
+
+        self.assertEqual(
+            result["arguments"][1]["kind"],
+            "schema_argument",
+        )
+
+        self.assertEqual(
+            result["keyword_arguments"][0][1]["value"],
+            {"mode": "FAILFAST"},
+        )
+
+
+# ==================================================
+# STAGE 2A - HANDLER BASE TESTS
+# ==================================================
+
+from dataclasses import replace
+from types import MappingProxyType
+
+from app.compiler.handlers.base import (
+    HANDLER_STAGE,
+    HandlerInput,
+    HandlerContext,
+    HandlerResult,
+    TransformationHandler,
+    handler_error,
+    validate_handler_result,
+    mutable_value,
+)
+
+from app.compiler.semantic_validator import (
+    ResolvedBinding,
+    RuntimeCheck,
+    SemanticValidator,
+)
+
+from app.compiler.execution_planner import (
+    ExecutionPlanner,
+)
+
+from app.compiler.type_system import (
+    LogicalType,
+    TypeSystem,
+    FieldType,
+)
+
+from app.compiler import expressions as ir
+
+
+class TestHandlerBase(unittest.TestCase):
+
+    # ==============================================
+    # TEST FIXTURE
+    # ==============================================
+
+    def setUp(self):
+
+        self.fixture = TestSemanticValidator()
+
+        self.fixture.setUp()
+
+        self.string = LogicalType(
+            name="string"
+        )
+
+        self.nullable_string = LogicalType(
+            name="string",
+            nullable=True,
+        )
+
+        self.integer = LogicalType(
+            name="integer"
+        )
+
+        self.long = LogicalType(
+            name="long"
+        )
+
+        self.double = LogicalType(
+            name="double"
+        )
+
+        self.boolean = LogicalType(
+            name="boolean"
+        )
+
+        self.null_type = LogicalType(
+            name="null",
+            nullable=True,
+        )
+
+        self.name = ir.column(
+            ("name",),
+            self.string,
+        )
+
+        self.context = self.make_direct_context()
+
+    def make_context(
+        self,
+        nodes,
+        *,
+        target_schema=None,
+        node_id=None,
+    ):
+        """
+        Build a real compilation context and
+        validated execution plan using Stage 1.
+
+        Convert resolved bindings into Stage 2
+        expression objects.
+        """
+
+        compilation_context = (
+            self.fixture.make_context(
+                nodes,
+                target_schema=target_schema,
+            )
+        )
+
+        execution_plan = ExecutionPlanner(
+            compilation_context
+        ).build()
+
+        validated_plan = SemanticValidator(
+            compilation_context
+        ).validate(
+            execution_plan
+        )
+
+        if node_id is None:
+
+            validated_node = (
+                validated_plan.nodes[-1]
+            )
+
+        else:
+
+            validated_node = (
+                validated_plan.get_node(
+                    node_id
+                )
+            )
+
+        types = TypeSystem(
+            compilation_context.data_type_registry
+        )
+
+        inputs = {}
+
+        for port_id, bindings in (
+            validated_node.bindings.items()
+        ):
+
+            resolved = []
+
+            for binding in bindings:
+
+                if binding.kind == "source":
+
+                    expression = ir.column(
+                        binding.source_field.path,
+                        binding.data_type,
+                    )
+
+                elif binding.kind == "node":
+
+                    expression = ir.node_reference(
+                        binding.reference,
+                        binding.data_type,
+                    )
+
+                elif binding.kind == "literal":
+
+                    expression = ir.literal(
+                        binding.binding.value,
+                        binding.data_type,
+                    )
+
+                else:
+
+                    self.fail(
+                        "Unexpected binding kind: "
+                        f"{binding.kind}"
+                    )
+
+                resolved.append(
+                    HandlerInput(
+                        binding=binding,
+                        expression=expression,
+                    )
+                )
+
+            inputs[port_id] = tuple(
+                resolved
+            )
+
+        return HandlerContext(
+            node=validated_node,
+            inputs=inputs,
+            types=types,
+        )
+
+    def make_direct_context(self):
+
+        node = self.fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    self.fixture.source("name")
+                ]
+            },
+        )
+
+        return self.make_context(
+            [node]
+        )
+
+    def make_concat_context(self):
+
+        node = self.fixture.node(
+            "string.concat",
+            bindings={
+                "values": [
+                    self.fixture.source("name"),
+                    self.fixture.literal("Smith"),
+                ]
+            },
+            parameters={
+                "delimiter": " ",
+            },
+        )
+
+        return self.make_context(
+            [node]
+        )
+
+    def make_cast_context(
+        self,
+        *,
+        error_policy="fail",
+    ):
+
+        node = self.fixture.node(
+            "basic.cast",
+            bindings={
+                "value": [
+                    self.fixture.source("name")
+                ]
+            },
+            parameters={
+                "target_type": {
+                    "type": "long",
+                }
+            },
+            error_policy=error_policy,
+        )
+
+        target_schema = (
+            self.fixture.target_of(
+                {
+                    "type": [
+                        "integer",
+                        "null",
+                    ]
+                }
+            )
+        )
+
+        return self.make_context(
+            [node],
+            target_schema=target_schema,
+        )
+
+    def make_nullable_context(self):
+
+        node = self.fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    self.fixture.source(
+                        "nickname"
+                    )
+                ]
+            },
+        )
+
+        return self.make_context(
+            [node],
+            target_schema=(
+                self.fixture.target_of(
+                    {
+                        "type": [
+                            "string",
+                            "null",
+                        ]
+                    }
+                )
+            ),
+        )
+
+    def assert_handler_error(
+        self,
+        callback,
+        *,
+        context=None,
+    ):
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            callback()
+
+        error = captured.exception
+
+        self.assertEqual(
+            error.stage,
+            HANDLER_STAGE,
+        )
+
+        if context is not None:
+
+            self.assertEqual(
+                error.node_id,
+                context.node_id,
+            )
+
+            self.assertEqual(
+                error.operation,
+                context.operation,
+            )
+
+        return error
+
+    # ==============================================
+    # 01 - HANDLER INPUT
+    # ==============================================
+
+    def test_handler_input_creation(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertIsInstance(
+            item,
+            HandlerInput,
+        )
+
+        self.assertIsInstance(
+            item.binding,
+            ResolvedBinding,
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.ColumnExpression,
+        )
+
+    def test_handler_input_port_id(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertEqual(
+            item.port_id,
+            "value",
+        )
+
+    def test_handler_input_occurrence(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertEqual(
+            item.occurrence,
+            item.binding.occurrence,
+        )
+
+    def test_handler_input_source_kind(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertEqual(
+            item.kind,
+            "source",
+        )
+
+        self.assertTrue(
+            item.is_source
+        )
+
+        self.assertFalse(
+            item.is_node
+        )
+
+        self.assertFalse(
+            item.is_literal
+        )
+
+    def test_handler_input_reference(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertEqual(
+            item.reference,
+            "#/properties/name",
+        )
+
+    def test_handler_input_type(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertEqual(
+            item.data_type,
+            self.string,
+        )
+
+    def test_handler_input_literal_kind(self):
+
+        context = self.make_concat_context()
+
+        item = context.get_input_at(
+            "values",
+            1,
+        )
+
+        self.assertTrue(
+            item.is_literal
+        )
+
+        self.assertFalse(
+            item.is_source
+        )
+
+        self.assertFalse(
+            item.is_node
+        )
+
+        self.assertEqual(
+            item.expression.value,
+            "Smith",
+        )
+
+    def test_handler_input_invalid_binding(self):
+
+        self.assert_handler_error(
+            lambda: HandlerInput(
+                binding=None,
+                expression=self.name,
+            )
+        )
+
+    def test_handler_input_invalid_expression(self):
+
+        binding = self.context.get_input(
+            "value"
+        ).binding
+
+        self.assert_handler_error(
+            lambda: HandlerInput(
+                binding=binding,
+                expression="not an expression",
+            )
+        )
+
+    def test_handler_input_type_mismatch(self):
+
+        binding = self.context.get_input(
+            "value"
+        ).binding
+
+        self.assert_handler_error(
+            lambda: HandlerInput(
+                binding=binding,
+                expression=ir.literal(
+                    10,
+                    self.integer,
+                ),
+            )
+        )
+
+    def test_handler_input_is_frozen(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            item.expression = self.name
+
+    # ==============================================
+    # 02 - HANDLER CONTEXT CONSTRUCTION
+    # ==============================================
+
+    def test_context_creation(self):
+
+        self.assertIsInstance(
+            self.context,
+            HandlerContext,
+        )
+
+    def test_context_invalid_node(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=None,
+                inputs={},
+                types=self.context.types,
+            )
+        )
+
+    def test_context_invalid_type_system(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs=self.context.inputs,
+                types=None,
+            ),
+            context=self.context,
+        )
+
+    def test_context_invalid_inputs_mapping(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs=[],
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_unknown_port(self):
+
+        inputs = dict(
+            self.context.inputs
+        )
+
+        inputs["unknown"] = ()
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs=inputs,
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_missing_required_input(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs={},
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_wrong_cardinality(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs={
+                    "value": (
+                        item,
+                        item,
+                    )
+                },
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_non_sequence_port(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs={
+                    "value": "invalid",
+                },
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_invalid_input_item(self):
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=self.context.node,
+                inputs={
+                    "value": (
+                        self.name,
+                    )
+                },
+                types=self.context.types,
+            ),
+            context=self.context,
+        )
+
+    def test_context_rejects_reordered_bindings(self):
+
+        context = self.make_concat_context()
+
+        inputs = {
+            "values": tuple(
+                reversed(
+                    context.get_inputs(
+                        "values"
+                    )
+                )
+            )
+        }
+
+        self.assert_handler_error(
+            lambda: HandlerContext(
+                node=context.node,
+                inputs=inputs,
+                types=context.types,
+            ),
+            context=context,
+        )
+
+    def test_context_freezes_input_mapping(self):
+
+        with self.assertRaises(TypeError):
+
+            self.context.inputs["new"] = ()
+
+    def test_context_isolates_input_collections(self):
+
+        original = {
+            "value": list(
+                self.context.get_inputs(
+                    "value"
+                )
+            )
+        }
+
+        context = HandlerContext(
+            node=self.context.node,
+            inputs=original,
+            types=self.context.types,
+        )
+
+        original["value"].clear()
+
+        self.assertEqual(
+            context.input_count("value"),
+            1,
+        )
+
+    def test_context_is_frozen(self):
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            self.context.node = None
+
+    # ==============================================
+    # 03 - NODE INFORMATION
+    # ==============================================
+
+    def test_context_node_id(self):
+
+        self.assertEqual(
+            self.context.node_id,
+            self.context.node.node_id,
+        )
+
+    def test_context_operation(self):
+
+        self.assertEqual(
+            self.context.operation,
+            "basic.direct",
+        )
+
+    def test_context_handler_id(self):
+
+        self.assertEqual(
+            self.context.handler_id,
+            "basic.direct.v1",
+        )
+
+    def test_context_operation_version(self):
+
+        self.assertEqual(
+            self.context.operation_version,
+            1,
+        )
+
+    def test_context_target(self):
+
+        self.assertEqual(
+            self.context.target,
+            "#/properties/result",
+        )
+
+    def test_context_output_type(self):
+
+        self.assertEqual(
+            self.context.output_type,
+            self.string,
+        )
+
+    def test_context_target_type(self):
+
+        self.assertEqual(
+            self.context.target_type,
+            self.string,
+        )
+
+    def test_context_terminal_node(self):
+
+        self.assertTrue(
+            self.context.is_terminal
+        )
+
+        self.assertFalse(
+            self.context.is_intermediate
+        )
+
+    def test_context_intermediate_node(self):
+
+        first = self.fixture.node(
+            "string.trim",
+            bindings={
+                "value": [
+                    self.fixture.source("name")
+                ]
+            },
+            node_id="n1",
+            target=None,
+        )
+
+        second = self.fixture.node(
+            "string.upper",
+            bindings={
+                "value": [
+                    self.fixture.reference("n1")
+                ]
+            },
+            node_id="n2",
+        )
+
+        context = self.make_context(
+            [first, second],
+            node_id="n1",
+        )
+
+        self.assertTrue(
+            context.is_intermediate
+        )
+
+        self.assertFalse(
+            context.is_terminal
+        )
+
+        self.assertIsNone(
+            context.target_type
+        )
+
+    # ==============================================
+    # 04 - POLICY ACCESS
+    # ==============================================
+
+    def test_native_null_policy(self):
+
+        self.assertEqual(
+            self.context.null_policy,
+            "native",
+        )
+
+        self.assertTrue(
+            self.context.uses_native_null_policy
+        )
+
+    def test_skip_null_policy(self):
+
+        context = self.make_concat_context()
+
+        self.assertEqual(
+            context.null_policy,
+            "skip",
+        )
+
+        self.assertTrue(
+            context.skips_nulls
+        )
+
+    def test_first_non_null_policy(self):
+
+        node = self.fixture.node(
+            "basic.coalesce",
+            bindings={
+                "values": [
+                    self.fixture.source(
+                        "nickname"
+                    ),
+                    self.fixture.source(
+                        "name"
+                    ),
+                ]
+            },
+        )
+
+        context = self.make_context(
+            [node]
+        )
+
+        self.assertTrue(
+            context.uses_first_non_null
+        )
+
+    def test_fail_error_policy(self):
+
+        self.assertTrue(
+            self.context.fails_on_error
+        )
+
+        self.assertFalse(
+            self.context.returns_null_on_error
+        )
+
+    def test_return_null_error_policy(self):
+
+        context = self.make_cast_context(
+            error_policy="return_null"
+        )
+
+        self.assertTrue(
+            context.returns_null_on_error
+        )
+
+        self.assertFalse(
+            context.fails_on_error
+        )
+
+    # ==============================================
+    # 05 - ERROR CONTEXT
+    # ==============================================
+
+    def test_handler_error_stage(self):
+
+        error = self.context.error(
+            "Example failure"
+        )
+
+        self.assertEqual(
+            error.stage,
+            HANDLER_STAGE,
+        )
+
+    def test_handler_error_node_id(self):
+
+        error = self.context.error(
+            "Example failure"
+        )
+
+        self.assertEqual(
+            error.node_id,
+            self.context.node_id,
+        )
+
+    def test_handler_error_operation(self):
+
+        error = self.context.error(
+            "Example failure"
+        )
+
+        self.assertEqual(
+            error.operation,
+            self.context.operation,
+        )
+
+    def test_handler_error_target_pointer(self):
+
+        error = self.context.error(
+            "Example failure"
+        )
+
+        self.assertEqual(
+            error.field_pointer,
+            self.context.target,
+        )
+
+    def test_require_true(self):
+
+        self.assertIsNone(
+            self.context.require(
+                True,
+                "Must not fail",
+            )
+        )
+
+    def test_require_false(self):
+
+        self.assert_handler_error(
+            lambda: self.context.require(
+                False,
+                "Expected failure",
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 06 - INPUT ACCESS
+    # ==============================================
+
+    def test_has_port(self):
+
+        self.assertTrue(
+            self.context.has_port("value")
+        )
+
+        self.assertFalse(
+            self.context.has_port("unknown")
+        )
+
+    def test_has_input(self):
+
+        self.assertTrue(
+            self.context.has_input("value")
+        )
+
+    def test_input_count(self):
+
+        self.assertEqual(
+            self.context.input_count(
+                "value"
+            ),
+            1,
+        )
+
+    def test_get_single_input(self):
+
+        item = self.context.get_input(
+            "value"
+        )
+
+        self.assertIsInstance(
+            item,
+            HandlerInput,
+        )
+
+    def test_get_variadic_inputs(self):
+
+        context = self.make_concat_context()
+
+        self.assertEqual(
+            len(
+                context.get_inputs(
+                    "values"
+                )
+            ),
+            2,
+        )
+
+    def test_get_unknown_port(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_inputs(
+                "unknown"
+            ),
+            context=self.context,
+        )
+
+    def test_single_input_rejects_variadic_port(self):
+
+        context = self.make_concat_context()
+
+        self.assert_handler_error(
+            lambda: context.get_input(
+                "values"
+            ),
+            context=context,
+        )
+
+    def test_get_optional_input_present(self):
+
+        item = self.context.get_optional_input(
+            "value"
+        )
+
+        self.assertIsInstance(
+            item,
+            HandlerInput,
+        )
+
+    def test_get_optional_input_absent(self):
+
+        node = replace(
+            self.context.node,
+            bindings={
+                **self.context.node.bindings,
+                "optional": (),
+            },
+        )
+
+        context = HandlerContext(
+            node=node,
+            inputs=self.context.inputs,
+            types=self.context.types,
+        )
+
+        self.assertIsNone(
+            context.get_optional_input(
+                "optional"
+            )
+        )
+
+        self.assertFalse(
+            context.has_input(
+                "optional"
+            )
+        )
+
+    def test_optional_input_rejects_multiple_bindings(self):
+
+        context = self.make_concat_context()
+
+        self.assert_handler_error(
+            lambda: context.get_optional_input(
+                "values"
+            ),
+            context=context,
+        )
+
+    def test_get_input_at(self):
+
+        context = self.make_concat_context()
+
+        item = context.get_input_at(
+            "values",
+            1,
+        )
+
+        self.assertEqual(
+            item.expression.value,
+            "Smith",
+        )
+
+    def test_negative_input_index_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_input_at(
+                "value",
+                -1,
+            ),
+            context=self.context,
+        )
+
+    def test_out_of_bounds_input_index_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_input_at(
+                "value",
+                10,
+            ),
+            context=self.context,
+        )
+
+    def test_boolean_input_index_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_input_at(
+                "value",
+                True,
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 07 - EXPRESSION AND TYPE ACCESS
+    # ==============================================
+
+    def test_get_expression(self):
+
+        expression = self.context.get_expression(
+            "value"
+        )
+
+        self.assertIsInstance(
+            expression,
+            ir.ColumnExpression,
+        )
+
+        self.assertEqual(
+            expression.path,
+            ("name",),
+        )
+
+    def test_get_expressions(self):
+
+        context = self.make_concat_context()
+
+        expressions = context.get_expressions(
+            "values"
+        )
+
+        self.assertEqual(
+            len(expressions),
+            2,
+        )
+
+        self.assertIsInstance(
+            expressions[1],
+            ir.LiteralExpression,
+        )
+
+    def test_get_optional_expression(self):
+
+        expression = (
+            self.context.get_optional_expression(
+                "value"
+            )
+        )
+
+        self.assertEqual(
+            expression,
+            self.context.get_expression(
+                "value"
+            ),
+        )
+
+    def test_get_optional_expression_absent(self):
+
+        node = replace(
+            self.context.node,
+            bindings={
+                **self.context.node.bindings,
+                "optional": (),
+            },
+        )
+
+        context = HandlerContext(
+            node=node,
+            inputs=self.context.inputs,
+            types=self.context.types,
+        )
+
+        self.assertIsNone(
+            context.get_optional_expression(
+                "optional"
+            )
+        )
+
+    def test_get_expression_at(self):
+
+        context = self.make_concat_context()
+
+        expression = context.get_expression_at(
+            "values",
+            1,
+        )
+
+        self.assertEqual(
+            expression.value,
+            "Smith",
+        )
+
+    def test_get_input_type(self):
+
+        self.assertEqual(
+            self.context.get_input_type(
+                "value"
+            ),
+            self.string,
+        )
+
+    def test_get_input_types(self):
+
+        context = self.make_concat_context()
+
+        self.assertEqual(
+            context.get_input_types(
+                "values"
+            ),
+            (
+                self.string,
+                self.string,
+            ),
+        )
+
+    # ==============================================
+    # 08 - BINDING METADATA
+    # ==============================================
+
+    def make_object_context(self):
+
+        node = self.fixture.node(
+            "structural.object",
+            bindings={
+                "fields": [
+                    self.fixture.source(
+                        "name",
+                        metadata={
+                            "field_name": "fullName"
+                        },
+                    ),
+                    self.fixture.source(
+                        "age",
+                        metadata={
+                            "field_name": "age"
+                        },
+                    ),
+                ]
+            },
+        )
+
+        target_schema = (
+            self.fixture.target_of(
+                {
+                    "type": "object",
+                    "properties": {
+                        "fullName": {
+                            "type": "string"
+                        },
+                        "age": {
+                            "type": "integer"
+                        },
+                    },
+                    "required": [
+                        "fullName",
+                        "age",
+                    ],
+                    "additionalProperties": False,
+                }
+            )
+        )
+
+        return self.make_context(
+            [node],
+            target_schema=target_schema,
+        )
+
+    def test_empty_binding_metadata(self):
+
+        metadata = (
+            self.context.get_binding_metadata(
+                "value"
+            )
+        )
+
+        self.assertEqual(
+            dict(metadata),
+            {},
+        )
+
+    def test_binding_metadata_access(self):
+
+        context = self.make_object_context()
+
+        metadata = context.get_binding_metadata(
+            "fields",
+            0,
+        )
+
+        self.assertEqual(
+            metadata["field_name"],
+            "fullName",
+        )
+
+    def test_binding_metadata_index(self):
+
+        context = self.make_object_context()
+
+        self.assertEqual(
+            context.get_metadata_value(
+                "fields",
+                "field_name",
+                index=1,
+            ),
+            "age",
+        )
+
+    def test_binding_metadata_default(self):
+
+        self.assertEqual(
+            self.context.get_metadata_value(
+                "value",
+                "missing",
+                default="fallback",
+            ),
+            "fallback",
+        )
+
+    def test_missing_binding_metadata_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_metadata_value(
+                "value",
+                "missing",
+            ),
+            context=self.context,
+        )
+
+    def test_binding_metadata_is_immutable(self):
+
+        context = self.make_object_context()
+
+        metadata = context.get_binding_metadata(
+            "fields"
+        )
+
+        with self.assertRaises(TypeError):
+
+            metadata["field_name"] = "changed"
+
+    # ==============================================
+    # 09 - PARAMETER ACCESS
+    # ==============================================
+
+    def make_parameter_context(
+        self,
+        parameters,
+    ):
+        """
+        Synthetic validated-node fixture for
+        testing parameter access independently
+        of individual registry parameter schemas.
+        """
+
+        node = replace(
+            self.context.node,
+            parameters=parameters,
+        )
+
+        return HandlerContext(
+            node=node,
+            inputs=self.context.inputs,
+            types=self.context.types,
+        )
+
+    def test_has_parameter(self):
+
+        context = self.make_concat_context()
+
+        self.assertTrue(
+            context.has_parameter(
+                "delimiter"
+            )
+        )
+
+        self.assertFalse(
+            context.has_parameter(
+                "unknown"
+            )
+        )
+
+    def test_get_parameter(self):
+
+        context = self.make_concat_context()
+
+        self.assertEqual(
+            context.get_parameter(
+                "delimiter"
+            ),
+            " ",
+        )
+
+    def test_get_parameter_default(self):
+
+        self.assertEqual(
+            self.context.get_parameter(
+                "missing",
+                "fallback",
+            ),
+            "fallback",
+        )
+
+    def test_get_parameter_none_default(self):
+
+        self.assertIsNone(
+            self.context.get_parameter(
+                "missing",
+                None,
+            )
+        )
+
+    def test_missing_parameter_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.get_parameter(
+                "missing"
+            ),
+            context=self.context,
+        )
+
+    def test_string_parameter(self):
+
+        context = self.make_concat_context()
+
+        self.assertEqual(
+            context.get_string_parameter(
+                "delimiter"
+            ),
+            " ",
+        )
+
+    def test_string_parameter_wrong_type(self):
+
+        context = self.make_parameter_context(
+            {"value": 10}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_string_parameter(
+                "value"
+            ),
+            context=context,
+        )
+
+    def test_integer_parameter(self):
+
+        context = self.make_parameter_context(
+            {"value": 10}
+        )
+
+        self.assertEqual(
+            context.get_integer_parameter(
+                "value"
+            ),
+            10,
+        )
+
+    def test_integer_parameter_rejects_boolean(self):
+
+        context = self.make_parameter_context(
+            {"value": True}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_integer_parameter(
+                "value"
+            ),
+            context=context,
+        )
+
+    def test_integer_parameter_rejects_float(self):
+
+        context = self.make_parameter_context(
+            {"value": 10.0}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_integer_parameter(
+                "value"
+            ),
+            context=context,
+        )
+
+    def test_boolean_parameter(self):
+
+        context = self.make_parameter_context(
+            {"value": True}
+        )
+
+        self.assertIs(
+            context.get_boolean_parameter(
+                "value"
+            ),
+            True,
+        )
+
+    def test_boolean_parameter_rejects_integer(self):
+
+        context = self.make_parameter_context(
+            {"value": 1}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_boolean_parameter(
+                "value"
+            ),
+            context=context,
+        )
+
+    def test_sequence_parameter(self):
+
+        context = self.make_parameter_context(
+            {"values": [1, 2, 3]}
+        )
+
+        self.assertEqual(
+            context.get_sequence_parameter(
+                "values"
+            ),
+            (1, 2, 3),
+        )
+
+    def test_sequence_parameter_rejects_string(self):
+
+        context = self.make_parameter_context(
+            {"values": "abc"}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_sequence_parameter(
+                "values"
+            ),
+            context=context,
+        )
+
+    def test_mapping_parameter(self):
+
+        context = self.make_parameter_context(
+            {
+                "options": {
+                    "mode": "FAILFAST",
+                }
+            }
+        )
+
+        self.assertEqual(
+            context.get_mapping_parameter(
+                "options"
+            )["mode"],
+            "FAILFAST",
+        )
+
+    def test_mapping_parameter_rejects_array(self):
+
+        context = self.make_parameter_context(
+            {"options": []}
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_mapping_parameter(
+                "options"
+            ),
+            context=context,
+        )
+
+    def test_type_parameter(self):
+
+        context = self.make_cast_context()
+
+        data_type = context.get_type_parameter(
+            "target_type"
+        )
+
+        self.assertEqual(
+            data_type.name,
+            "long",
+        )
+
+    def test_complex_type_parameter(self):
+
+        context = self.make_parameter_context(
+            {
+                "schema": {
+                    "type": "array",
+                    "parameters": {
+                        "element_type": {
+                            "type": "string",
+                        },
+                        "contains_null": False,
+                    },
+                }
+            }
+        )
+
+        data_type = context.get_type_parameter(
+            "schema"
+        )
+
+        self.assertEqual(
+            data_type.name,
+            "array",
+        )
+
+        self.assertEqual(
+            data_type.element_type.name,
+            "string",
+        )
+
+    def test_invalid_type_parameter(self):
+
+        context = self.make_parameter_context(
+            {
+                "schema": {
+                    "type": "invalid_type",
+                }
+            }
+        )
+
+        self.assert_handler_error(
+            lambda: context.get_type_parameter(
+                "schema"
+            ),
+            context=context,
+        )
+
+    def test_parameters_are_immutable(self):
+
+        context = self.make_concat_context()
+
+        with self.assertRaises(TypeError):
+
+            context.parameters["delimiter"] = "-"
+
+    def test_nested_parameters_are_immutable(self):
+
+        context = self.make_parameter_context(
+            {
+                "options": {
+                    "values": [1, 2],
+                }
+            }
+        )
+
+        options = context.get_mapping_parameter(
+            "options"
+        )
+
+        self.assertEqual(
+            options["values"],
+            (1, 2),
+        )
+
+        with self.assertRaises(TypeError):
+
+            options["values"] = ()
+
+    def test_parameter_snapshot_isolation(self):
+
+        original = {
+            "values": [1, 2],
+        }
+
+        context = self.make_parameter_context(
+            original
+        )
+
+        original["values"].append(3)
+
+        self.assertEqual(
+            context.get_sequence_parameter(
+                "values"
+            ),
+            (1, 2),
+        )
+
+    # ==============================================
+    # 10 - TYPE CONSTRUCTION
+    # ==============================================
+
+    def test_primitive_type(self):
+
+        data_type = self.context.primitive_type(
+            "string"
+        )
+
+        self.assertEqual(
+            data_type,
+            self.string,
+        )
+
+    def test_nullable_primitive_type(self):
+
+        data_type = self.context.primitive_type(
+            "string",
+            nullable=True,
+        )
+
+        self.assertEqual(
+            data_type,
+            self.nullable_string,
+        )
+
+    def test_invalid_primitive_type(self):
+
+        self.assert_handler_error(
+            lambda: self.context.primitive_type(
+                "invalid_type"
+            ),
+            context=self.context,
+        )
+
+    def test_common_type_same_types(self):
+
+        common = self.context.common_type(
+            (
+                ir.literal(1, self.integer),
+                ir.literal(2, self.integer),
+            )
+        )
+
+        self.assertEqual(
+            common,
+            self.integer,
+        )
+
+    def test_common_type_numeric_widening(self):
+
+        common = self.context.common_type(
+            (
+                ir.literal(1, self.integer),
+                ir.literal(2, self.long),
+            )
+        )
+
+        self.assertEqual(
+            common,
+            self.long,
+        )
+
+    def test_common_type_nullable_input(self):
+
+        common = self.context.common_type(
+            (
+                self.name,
+                ir.literal(
+                    None,
+                    self.nullable_string,
+                ),
+            )
+        )
+
+        self.assertTrue(
+            common.nullable
+        )
+
+        self.assertEqual(
+            common.name,
+            "string",
+        )
+
+    def test_common_type_incompatible_inputs(self):
+
+        self.assert_handler_error(
+            lambda: self.context.common_type(
+                (
+                    self.name,
+                    ir.literal(
+                        1,
+                        self.integer,
+                    ),
+                )
+            ),
+            context=self.context,
+        )
+
+    def test_common_type_empty_sequence(self):
+
+        self.assert_handler_error(
+            lambda: self.context.common_type(
+                ()
+            ),
+            context=self.context,
+        )
+
+    def test_common_type_invalid_expression(self):
+
+        self.assert_handler_error(
+            lambda: self.context.common_type(
+                ("not an expression",)
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 11 - LITERAL CONSTRUCTION
+    # ==============================================
+
+    def test_make_explicit_string_literal(self):
+
+        expression = self.context.make_literal(
+            "Alice",
+            self.string,
+        )
+
+        self.assertEqual(
+            expression.value,
+            "Alice",
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.string,
+        )
+
+    def test_make_inferred_integer_literal(self):
+
+        expression = self.context.make_literal(
+            10
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.integer,
+        )
+
+    def test_make_inferred_boolean_literal(self):
+
+        expression = self.context.make_literal(
+            True
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.boolean,
+        )
+
+    def test_make_inferred_string_literal(self):
+
+        expression = self.context.make_literal(
+            "Alice"
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.string,
+        )
+
+    def test_make_inferred_null_literal(self):
+
+        expression = self.context.make_literal(
+            None
+        )
+
+        self.assertEqual(
+            expression.data_type.name,
+            "null",
+        )
+
+        self.assertIsNone(
+            expression.value
+        )
+
+    def test_make_typed_null(self):
+
+        expression = self.context.make_null(
+            self.integer
+        )
+
+        self.assertEqual(
+            expression.data_type.name,
+            "integer",
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+        self.assertIsNone(
+            expression.value
+        )
+
+    def test_make_null_uses_output_type(self):
+
+        expression = self.context.make_null()
+
+        self.assertEqual(
+            expression.data_type,
+            self.nullable_string,
+        )
+
+    def test_make_invalid_literal(self):
+
+        self.assert_handler_error(
+            lambda: self.context.make_literal(
+                "invalid",
+                self.integer,
+            ),
+            context=self.context,
+        )
+
+    def test_make_typed_empty_array(self):
+
+        array_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        expression = self.context.make_literal(
+            [],
+            array_type,
+        )
+
+        self.assertEqual(
+            expression.value,
+            (),
+        )
+
+    def test_make_inferred_empty_array_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.make_literal(
+                []
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 12 - IMPLICIT TYPE COERCION
+    # ==============================================
+
+    def test_coerce_identical_type(self):
+
+        expression = self.context.coerce(
+            self.name,
+            self.string,
+        )
+
+        self.assertIs(
+            expression,
+            self.name,
+        )
+
+    def test_coerce_integer_to_long(self):
+
+        source = ir.literal(
+            10,
+            self.integer,
+        )
+
+        expression = self.context.coerce(
+            source,
+            self.long,
+        )
+
+        self.assertIsInstance(
+            expression,
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.long,
+        )
+
+    def test_coerce_integer_to_double(self):
+
+        expression = self.context.coerce(
+            ir.literal(10, self.integer),
+            self.double,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.double,
+        )
+
+    def test_coerce_long_to_integer_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                ir.literal(10, self.long),
+                self.integer,
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_string_to_integer_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                self.name,
+                self.integer,
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_non_nullable_to_nullable(self):
+
+        expression = self.context.coerce(
+            self.name,
+            self.nullable_string,
+        )
+
+        self.assertIs(
+            expression,
+            self.name,
+        )
+
+    def test_coerce_nullable_to_non_nullable_rejected(self):
+
+        source = ir.column(
+            ("nickname",),
+            self.nullable_string,
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                source,
+                self.string,
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_null_to_nullable_type(self):
+
+        source = ir.literal(
+            None,
+            self.null_type,
+        )
+
+        expression = self.context.coerce(
+            source,
+            self.nullable_string,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.nullable_string,
+        )
+
+        self.assertIsNone(
+            expression.value
+        )
+
+    def test_coerce_null_to_non_nullable_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                ir.literal(
+                    None,
+                    self.null_type,
+                ),
+                self.string,
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_preserves_source_nullability(self):
+
+        source = ir.column(
+            ("age",),
+            self.integer.with_nullable(True),
+        )
+
+        expression = self.context.coerce(
+            source,
+            self.long.with_nullable(True),
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+        self.assertEqual(
+            expression.data_type.name,
+            "long",
+        )
+
+    def test_coerce_invalid_expression(self):
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                "invalid",
+                self.string,
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_invalid_target_type(self):
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                self.name,
+                LogicalType(name="unknown"),
+            ),
+            context=self.context,
+        )
+
+    def test_coerce_many(self):
+
+        expressions = self.context.coerce_many(
+            (
+                ir.literal(1, self.integer),
+                ir.literal(2, self.long),
+            ),
+            self.long,
+        )
+
+        self.assertEqual(
+            len(expressions),
+            2,
+        )
+
+        self.assertTrue(
+            all(
+                expression.data_type == self.long
+                for expression in expressions
+            )
+        )
+
+    def test_coerce_many_empty_sequence(self):
+
+        self.assertEqual(
+            self.context.coerce_many(
+                (),
+                self.long,
+            ),
+            (),
+        )
+
+    def test_coerce_to_common_type(self):
+
+        common, expressions = (
+            self.context.coerce_to_common_type(
+                (
+                    ir.literal(
+                        1,
+                        self.integer,
+                    ),
+                    ir.literal(
+                        2,
+                        self.long,
+                    ),
+                )
+            )
+        )
+
+        self.assertEqual(
+            common,
+            self.long,
+        )
+
+        self.assertEqual(
+            len(expressions),
+            2,
+        )
+
+        self.assertIsInstance(
+            expressions[0],
+            ir.CastExpression,
+        )
+
+    def test_complex_identical_type_coercion(self):
+
+        array_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        source = ir.literal(
+            ["a", "b"],
+            array_type,
+        )
+
+        expression = self.context.coerce(
+            source,
+            array_type,
+        )
+
+        self.assertIs(
+            expression,
+            source,
+        )
+
+    def test_complex_widening_requires_specialized_handler(self):
+
+        source_type = LogicalType(
+            name="array",
+            element_type=self.integer,
+        )
+
+        target_type = LogicalType(
+            name="array",
+            element_type=self.long,
+        )
+
+        source = ir.literal(
+            [1, 2],
+            source_type,
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.coerce(
+                source,
+                target_type,
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 13 - EXPLICIT CASTING
+    # ==============================================
+
+    def test_explicit_string_to_integer_cast(self):
+
+        expression = self.context.explicit_cast(
+            self.name,
+            self.integer,
+        )
+
+        self.assertIsInstance(
+            expression,
+            ir.CastExpression,
+        )
+
+        self.assertEqual(
+            expression.data_type,
+            self.integer,
+        )
+
+    def test_explicit_cast_uses_strict_mode(self):
+
+        expression = self.context.explicit_cast(
+            self.name,
+            self.integer,
+        )
+
+        self.assertEqual(
+            expression.mode,
+            ir.CastMode.STRICT,
+        )
+
+    def test_explicit_cast_uses_safe_error_policy(self):
+
+        context = self.make_cast_context(
+            error_policy="return_null"
+        )
+
+        expression = context.explicit_cast(
+            context.get_expression(
+                "value"
+            ),
+            context.get_type_parameter(
+                "target_type"
+            ),
+        )
+
+        self.assertEqual(
+            expression.mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_explicit_cast_mode_override(self):
+
+        expression = self.context.explicit_cast(
+            self.name,
+            self.integer,
+            mode=ir.CastMode.SAFE,
+        )
+
+        self.assertEqual(
+            expression.mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_explicit_cast_preserves_nullability(self):
+
+        source = ir.column(
+            ("nickname",),
+            self.nullable_string,
+        )
+
+        expression = self.context.explicit_cast(
+            source,
+            self.integer,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_explicit_cast_respects_nullable_target(self):
+
+        expression = self.context.explicit_cast(
+            self.name,
+            self.integer.with_nullable(True),
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_explicit_cast_from_null(self):
+
+        expression = self.context.explicit_cast(
+            ir.literal(
+                None,
+                self.null_type,
+            ),
+            self.integer,
+        )
+
+        self.assertTrue(
+            expression.data_type.nullable
+        )
+
+    def test_explicit_cast_unsupported_conversion(self):
+
+        array_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.explicit_cast(
+                self.name,
+                array_type,
+            ),
+            context=self.context,
+        )
+
+    def test_explicit_cast_invalid_mode(self):
+
+        self.assert_handler_error(
+            lambda: self.context.explicit_cast(
+                self.name,
+                self.integer,
+                mode="invalid",
+            ),
+            context=self.context,
+        )
+
+    def test_explicit_cast_invalid_expression(self):
+
+        self.assert_handler_error(
+            lambda: self.context.explicit_cast(
+                "invalid",
+                self.integer,
+            ),
+            context=self.context,
+        )
+
+    # ==============================================
+    # 14 - RUNTIME OBLIGATIONS
+    # ==============================================
+
+    def test_runtime_check_creation(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        self.assertIsInstance(
+            check,
+            RuntimeCheck,
+        )
+
+        self.assertEqual(
+            check.kind,
+            "example_check",
+        )
+
+    def test_runtime_check_node_id(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        self.assertEqual(
+            check.node_id,
+            self.context.node_id,
+        )
+
+    def test_runtime_check_operation(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        self.assertEqual(
+            check.operation,
+            self.context.operation,
+        )
+
+    def test_runtime_check_field_pointer(self):
+
+        check = self.context.runtime_check(
+            "example_check",
+            field_pointer=(
+                "#/properties/result"
+            ),
+        )
+
+        self.assertEqual(
+            check.field_pointer,
+            "#/properties/result",
+        )
+
+    def test_runtime_check_details(self):
+
+        check = self.context.runtime_check(
+            "example_check",
+            details={
+                "port": "value",
+                "minimum": 0,
+            },
+        )
+
+        self.assertEqual(
+            check.details["port"],
+            "value",
+        )
+
+        self.assertEqual(
+            check.details["minimum"],
+            0,
+        )
+
+    def test_runtime_check_empty_details(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        self.assertEqual(
+            dict(check.details),
+            {},
+        )
+
+    def test_runtime_check_empty_kind_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.runtime_check(
+                ""
+            ),
+            context=self.context,
+        )
+
+    def test_runtime_check_whitespace_kind_rejected(self):
+
+        self.assert_handler_error(
+            lambda: self.context.runtime_check(
+                "   "
+            ),
+            context=self.context,
+        )
+
+    def test_runtime_check_invalid_details(self):
+
+        self.assert_handler_error(
+            lambda: self.context.runtime_check(
+                "example_check",
+                details=[],
+            ),
+            context=self.context,
+        )
+
+    def test_runtime_check_details_are_immutable(self):
+
+        check = self.context.runtime_check(
+            "example_check",
+            details={
+                "ports": ["value"],
+            },
+        )
+
+        self.assertEqual(
+            check.details["ports"],
+            ("value",),
+        )
+
+        with self.assertRaises(TypeError):
+
+            check.details["ports"] = ()
+
+    def test_runtime_check_details_are_isolated(self):
+
+        details = {
+            "ports": ["value"],
+        }
+
+        check = self.context.runtime_check(
+            "example_check",
+            details=details,
+        )
+
+        details["ports"].append(
+            "unexpected"
+        )
+
+        self.assertEqual(
+            check.details["ports"],
+            ("value",),
+        )
+
+    # ==============================================
+    # 15 - HANDLER RESULT
+    # ==============================================
+
+    def test_handler_result_creation(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        self.assertIsInstance(
+            result,
+            HandlerResult,
+        )
+
+        self.assertEqual(
+            result.expression,
+            self.name,
+        )
+
+    def test_handler_result_data_type(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        self.assertEqual(
+            result.data_type,
+            self.string,
+        )
+
+    def test_handler_result_no_runtime_checks(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        self.assertEqual(
+            result.runtime_checks,
+            (),
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            0,
+        )
+
+    def test_handler_result_with_runtime_checks(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        result = HandlerResult(
+            expression=self.name,
+            runtime_checks=(check,),
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            1,
+        )
+
+    def test_handler_result_invalid_expression(self):
+
+        self.assert_handler_error(
+            lambda: HandlerResult(
+                expression="invalid"
+            )
+        )
+
+    def test_handler_result_invalid_runtime_check(self):
+
+        self.assert_handler_error(
+            lambda: HandlerResult(
+                expression=self.name,
+                runtime_checks=("invalid",),
+            )
+        )
+
+    def test_handler_result_invalid_runtime_check_kind(self):
+
+        check = RuntimeCheck(
+            kind="",
+            node_id=self.context.node_id,
+            operation=self.context.operation,
+        )
+
+        self.assert_handler_error(
+            lambda: HandlerResult(
+                expression=self.name,
+                runtime_checks=(check,),
+            )
+        )
+
+    def test_handler_result_freezes_runtime_check_collection(self):
+
+        check = self.context.runtime_check(
+            "example_check"
+        )
+
+        checks = [check]
+
+        result = HandlerResult(
+            expression=self.name,
+            runtime_checks=checks,
+        )
+
+        checks.clear()
+
+        self.assertEqual(
+            result.runtime_check_count,
+            1,
+        )
+
+    def test_handler_result_freezes_runtime_check_details(self):
+
+        details = {
+            "ports": ["value"],
+        }
+
+        check = RuntimeCheck(
+            kind="example_check",
+            node_id=self.context.node_id,
+            operation=self.context.operation,
+            details=details,
+        )
+
+        result = HandlerResult(
+            expression=self.name,
+            runtime_checks=(check,),
+        )
+
+        details["ports"].append(
+            "unexpected"
+        )
+
+        self.assertEqual(
+            result.runtime_checks[0]
+            .details["ports"],
+            ("value",),
+        )
+
+    def test_handler_result_is_frozen(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            result.expression = None
+
+    def test_handler_result_serialization(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        serialized = result.to_dict()
+
+        self.assertEqual(
+            serialized["expression"]["kind"],
+            "column",
+        )
+
+        self.assertEqual(
+            serialized["runtime_checks"],
+            [],
+        )
+
+    def test_handler_result_runtime_check_serialization(self):
+
+        result = HandlerResult(
+            expression=self.name,
+            runtime_checks=(
+                self.context.runtime_check(
+                    "example_check",
+                    details={
+                        "ports": ["value"],
+                    },
+                ),
+            ),
+        )
+
+        serialized = result.to_dict()
+
+        self.assertEqual(
+            serialized["runtime_checks"][0]
+            ["details"]["ports"],
+            ["value"],
+        )
+
+        json.dumps(
+            serialized,
+            allow_nan=False,
+        )
+
+    # ==============================================
+    # 16 - RESULT VALIDATION
+    # ==============================================
+
+    def test_context_result_success(self):
+
+        result = self.context.result(
+            self.name
+        )
+
+        self.assertEqual(
+            result.data_type,
+            self.string,
+        )
+
+    def test_result_rejects_wrong_type(self):
+
+        self.assert_handler_error(
+            lambda: self.context.result(
+                ir.literal(
+                    10,
+                    self.integer,
+                )
+            ),
+            context=self.context,
+        )
+
+    def test_result_rejects_additional_nullability(self):
+
+        expression = ir.column(
+            ("nickname",),
+            self.nullable_string,
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.result(
+                expression
+            ),
+            context=self.context,
+        )
+
+    def test_result_accepts_nullable_expected_type(self):
+
+        context = self.make_nullable_context()
+
+        result = context.result(
+            context.get_expression(
+                "value"
+            )
+        )
+
+        self.assertTrue(
+            result.data_type.nullable
+        )
+
+    def test_result_accepts_more_precise_nullability(self):
+
+        context = self.make_nullable_context()
+
+        result = context.result(
+            self.name
+        )
+
+        self.assertFalse(
+            result.data_type.nullable
+        )
+
+    def test_result_rejects_implicit_output_widening(self):
+
+        context = self.make_cast_context()
+
+        self.assert_handler_error(
+            lambda: context.result(
+                ir.literal(
+                    10,
+                    self.integer,
+                )
+            ),
+            context=context,
+        )
+
+    def test_result_rejects_incorrect_runtime_check_node(self):
+
+        check = RuntimeCheck(
+            kind="example_check",
+            node_id="incorrect_node",
+            operation=self.context.operation,
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.result(
+                self.name,
+                runtime_checks=(check,),
+            ),
+            context=self.context,
+        )
+
+    def test_result_rejects_incorrect_runtime_check_operation(self):
+
+        check = RuntimeCheck(
+            kind="example_check",
+            node_id=self.context.node_id,
+            operation="incorrect.operation",
+        )
+
+        self.assert_handler_error(
+            lambda: self.context.result(
+                self.name,
+                runtime_checks=(check,),
+            ),
+            context=self.context,
+        )
+
+    def test_validate_handler_result_directly(self):
+
+        result = HandlerResult(
+            expression=self.name
+        )
+
+        self.assertIsNone(
+            validate_handler_result(
+                self.context,
+                result,
+            )
+        )
+
+    def test_validate_handler_result_rejects_raw_expression(self):
+
+        self.assert_handler_error(
+            lambda: validate_handler_result(
+                self.context,
+                self.name,
+            ),
+            context=self.context,
+        )
+
+    def test_validate_handler_result_rejects_wrong_output_type(self):
+
+        result = HandlerResult(
+            expression=ir.literal(
+                10,
+                self.integer,
+            )
+        )
+
+        self.assert_handler_error(
+            lambda: validate_handler_result(
+                self.context,
+                result,
+            ),
+            context=self.context,
+        )
+
+    def test_result_rejects_nested_nullability_widening(self):
+
+        expected_type = LogicalType(
+            name="array",
+            element_type=self.string,
+        )
+
+        actual_type = LogicalType(
+            name="array",
+            element_type=self.nullable_string,
+        )
+
+        node = replace(
+            self.context.node,
+            output_type=expected_type,
+        )
+
+        context = HandlerContext(
+            node=node,
+            inputs=self.context.inputs,
+            types=self.context.types,
+        )
+
+        expression = ir.literal(
+            ["a", None],
+            actual_type,
+        )
+
+        self.assert_handler_error(
+            lambda: context.result(
+                expression
+            ),
+            context=context,
+        )
+
+    # ==============================================
+    # 17 - MUTABLE VALUE CONVERSION
+    # ==============================================
+
+    def test_mutable_value_scalar(self):
+
+        self.assertEqual(
+            mutable_value("Alice"),
+            "Alice",
+        )
+
+    def test_mutable_value_tuple(self):
+
+        self.assertEqual(
+            mutable_value((1, 2, 3)),
+            [1, 2, 3],
+        )
+
+    def test_mutable_value_mapping_proxy(self):
+
+        original = MappingProxyType(
+            {
+                "name": "Alice",
+            }
+        )
+
+        result = mutable_value(
+            original
+        )
+
+        self.assertIsInstance(
+            result,
+            dict,
+        )
+
+        self.assertEqual(
+            result,
+            {"name": "Alice"},
+        )
+
+    def test_mutable_value_nested_collections(self):
+
+        original = ir.freeze_value(
+            {
+                "items": [
+                    {
+                        "name": "Alice",
+                    }
+                ]
+            }
+        )
+
+        result = mutable_value(
+            original
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "items": [
+                    {
+                        "name": "Alice",
+                    }
+                ]
+            },
+        )
+
+    def test_mutable_value_preserves_decimal(self):
+
+        value = Decimal("123.45")
+
+        result = mutable_value(
+            value
+        )
+
+        self.assertIsInstance(
+            result,
+            Decimal,
+        )
+
+        self.assertEqual(
+            result,
+            value,
+        )
+
+    def test_mutable_value_isolated_from_original(self):
+
+        original = ir.freeze_value(
+            {
+                "values": [1, 2],
+            }
+        )
+
+        result = mutable_value(
+            original
+        )
+
+        result["values"].append(3)
+
+        self.assertEqual(
+            original["values"],
+            (1, 2),
+        )
+
+    # ==============================================
+    # 18 - HANDLER CONTRACT INTEGRATION
+    # ==============================================
+
+    def test_direct_mapping_handler_contract(self):
+
+        def handle_direct(
+            context: HandlerContext,
+        ) -> HandlerResult:
+
+            return context.result(
+                context.get_expression(
+                    "value"
+                )
+            )
+
+        handler: TransformationHandler = (
+            handle_direct
+        )
+
+        result = handler(
+            self.context
+        )
+
+        self.assertEqual(
+            result.expression.path,
+            ("name",),
+        )
+
+    def test_concat_handler_contract(self):
+
+        context = self.make_concat_context()
+
+        def handle_concat(
+            context: HandlerContext,
+        ) -> HandlerResult:
+
+            expression = ir.function(
+                "concat_ws",
+                ir.native(
+                    context.get_string_parameter(
+                        "delimiter"
+                    )
+                ),
+                *context.get_expressions(
+                    "values"
+                ),
+                data_type=context.output_type,
+            )
+
+            return context.result(
+                expression
+            )
+
+        result = handle_concat(
+            context
+        )
+
+        self.assertEqual(
+            result.expression.function,
+            "concat_ws",
+        )
+
+        self.assertEqual(
+            len(
+                result.expression.arguments
+            ),
+            3,
+        )
+
+    def test_explicit_cast_handler_contract(self):
+
+        context = self.make_cast_context(
+            error_policy="return_null"
+        )
+
+        def handle_cast(
+            context: HandlerContext,
+        ) -> HandlerResult:
+
+            expression = context.explicit_cast(
+                context.get_expression(
+                    "value"
+                ),
+                context.get_type_parameter(
+                    "target_type"
+                ),
+            )
+
+            return context.result(
+                expression
+            )
+
+        result = handle_cast(
+            context
+        )
+
+        self.assertEqual(
+            result.expression.mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertTrue(
+            result.data_type.nullable
+        )
+
+    def test_chained_node_handler_input(self):
+
+        first = self.fixture.node(
+            "string.trim",
+            bindings={
+                "value": [
+                    self.fixture.source(
+                        "name"
+                    )
+                ]
+            },
+            node_id="n1",
+            target=None,
+        )
+
+        second = self.fixture.node(
+            "string.upper",
+            bindings={
+                "value": [
+                    self.fixture.reference(
+                        "n1"
+                    )
+                ]
+            },
+            node_id="n2",
+        )
+
+        context = self.make_context(
+            [first, second]
+        )
+
+        item = context.get_input(
+            "value"
+        )
+
+        self.assertTrue(
+            item.is_node
+        )
+
+        self.assertFalse(
+            item.is_source
+        )
+
+        self.assertFalse(
+            item.is_literal
+        )
+
+        self.assertIsInstance(
+            item.expression,
+            ir.NodeReferenceExpression,
+        )
+
+        self.assertEqual(
+            item.expression.node_id,
+            "n1",
+        )
+
+    def test_chained_transformation_handler_contract(self):
+
+        first = self.fixture.node(
+            "string.trim",
+            bindings={
+                "value": [
+                    self.fixture.source(
+                        "name"
+                    )
+                ]
+            },
+            node_id="n1",
+            target=None,
+        )
+
+        second = self.fixture.node(
+            "string.upper",
+            bindings={
+                "value": [
+                    self.fixture.reference(
+                        "n1"
+                    )
+                ]
+            },
+            node_id="n2",
+        )
+
+        context = self.make_context(
+            [first, second]
+        )
+
+        result = context.result(
+            ir.function(
+                "upper",
+                context.get_expression(
+                    "value"
+                ),
+                data_type=context.output_type,
+            )
+        )
+
+        self.assertEqual(
+            ir.get_node_references(
+                result.expression
+            ),
+            ("n1",),
+        )
+
+    def test_structural_handler_metadata_contract(self):
+
+        context = self.make_object_context()
+
+        fields = tuple(
+            ir.NamedExpression(
+                name=item.metadata[
+                    "field_name"
+                ],
+                value=item.expression,
+            )
+            for item in context.get_inputs(
+                "fields"
+            )
+        )
+
+        expression = ir.StructExpression(
+            fields=fields,
+            data_type=context.output_type,
+        )
+
+        result = context.result(
+            expression
+        )
+
+        self.assertEqual(
+            tuple(
+                field.name
+                for field in result.expression.fields
+            ),
+            (
+                "fullName",
+                "age",
+            ),
+        )
+
+    def test_handler_result_with_additional_obligation(self):
+
+        check = self.context.runtime_check(
+            "example_check",
+            details={
+                "port": "value",
+            },
+        )
+
+        result = self.context.result(
+            self.context.get_expression(
+                "value"
+            ),
+            runtime_checks=(check,),
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            1,
+        )
+
+    def test_stage_one_checks_not_automatically_duplicated(self):
+
+        node = self.fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    self.fixture.source(
+                        "nickname"
+                    )
+                ]
+            },
+        )
+
+        context = self.make_context(
+            [node]
+        )
+
+        self.assertTrue(
+            len(
+                context.node.runtime_checks
+            ) > 0
+        )
+
+        result = context.result(
+            context.get_expression(
+                "value"
+            )
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            0,
+        )
+
+    def test_handler_error_preserves_context(self):
+
+        def invalid_handler(
+            context: HandlerContext,
+        ) -> HandlerResult:
+
+            return context.result(
+                context.get_expression(
+                    "unknown_port"
+                )
+            )
+
+        self.assert_handler_error(
+            lambda: invalid_handler(
+                self.context
+            ),
+            context=self.context,
+        )
+
+
+# ==================================================
+# STAGE 2A - HANDLER DISPATCHER TESTS
+# ==================================================
+
+from app.compiler.handlers.dispatcher import (
+    DISPATCHER_STAGE,
+    HandlerRegistration,
+    RegistryHandlerReference,
+    HandlerCoverageReport,
+    HandlerDispatcher,
+    dispatcher_error,
+    validate_handler_id,
+    create_dispatcher,
+)
+
+
+class TestHandlerDispatcher(unittest.TestCase):
+
+    # ==============================================
+    # TEST FIXTURE
+    # ==============================================
+
+    def setUp(self):
+
+        self.fixture = TestHandlerBase()
+        self.fixture.setUp()
+
+        self.handler_context = self.fixture.context
+
+        self.semantic_fixture = self.fixture.fixture
+
+        node = self.semantic_fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    self.semantic_fixture.source("name")
+                ]
+            },
+        )
+
+        self.compilation_context = (
+            self.semantic_fixture.make_context(
+                [node]
+            )
+        )
+
+        self.dispatcher = HandlerDispatcher()
+
+        self.direct_id = "basic.direct.v1"
+
+        self.concat_id = "string.concat.v1"
+
+    @staticmethod
+    def handle_direct(
+        context: HandlerContext,
+    ) -> HandlerResult:
+
+        return context.result(
+            context.get_expression("value")
+        )
+
+    @staticmethod
+    def handle_concat(
+        context: HandlerContext,
+    ) -> HandlerResult:
+
+        expression = ir.function(
+            "concat_ws",
+            ir.native(
+                context.get_string_parameter(
+                    "delimiter"
+                )
+            ),
+            *context.get_expressions("values"),
+            data_type=context.output_type,
+        )
+
+        return context.result(expression)
+
+    @staticmethod
+    def coverage_only_handler(
+        context: HandlerContext,
+    ) -> HandlerResult:
+        """
+        Test-only callable used to verify
+        registration coverage.
+
+        This is deliberately not a production
+        transformation implementation.
+        """
+
+        raise AssertionError(
+            "Coverage-only handler must not execute."
+        )
+
+    def register_direct(self):
+
+        self.dispatcher.register(
+            self.direct_id,
+            self.handle_direct,
+        )
+
+    def get_required_handler_ids(self):
+
+        return tuple(
+            reference.handler_id
+            for reference in
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+    def make_complete_handlers(self):
+
+        return {
+            handler_id: self.coverage_only_handler
+            for handler_id in
+            self.get_required_handler_ids()
+        }
+
+    def assert_dispatcher_error(
+        self,
+        callback,
+        *,
+        context=None,
+    ):
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            callback()
+
+        error = captured.exception
+
+        self.assertEqual(
+            error.stage,
+            DISPATCHER_STAGE,
+        )
+
+        if context is not None:
+
+            self.assertEqual(
+                error.node_id,
+                context.node_id,
+            )
+
+            self.assertEqual(
+                error.operation,
+                context.operation,
+            )
+
+            self.assertEqual(
+                error.field_pointer,
+                context.target,
+            )
+
+        return error
+
+    # ==============================================
+    # 01 - HANDLER ID VALIDATION
+    # ==============================================
+
+    def test_valid_handler_id(self):
+
+        self.assertIsNone(
+            validate_handler_id(
+                "basic.direct.v1"
+            )
+        )
+
+    def test_empty_handler_id_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: validate_handler_id("")
+        )
+
+    def test_whitespace_handler_id_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: validate_handler_id("   ")
+        )
+
+    def test_leading_whitespace_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: validate_handler_id(
+                " basic.direct.v1"
+            )
+        )
+
+    def test_trailing_whitespace_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: validate_handler_id(
+                "basic.direct.v1 "
+            )
+        )
+
+    def test_non_string_handler_id_rejected(self):
+
+        for value in (
+            None,
+            10,
+            True,
+            [],
+            {},
+        ):
+
+            with self.subTest(value=value):
+
+                self.assert_dispatcher_error(
+                    lambda: validate_handler_id(
+                        value
+                    )
+                )
+
+    # ==============================================
+    # 02 - HANDLER REGISTRATION MODEL
+    # ==============================================
+
+    def test_registration_creation(self):
+
+        registration = HandlerRegistration(
+            handler_id=self.direct_id,
+            handler=self.handle_direct,
+        )
+
+        self.assertEqual(
+            registration.handler_id,
+            self.direct_id,
+        )
+
+        self.assertTrue(
+            callable(registration.handler)
+        )
+
+    def test_registration_invalid_handler_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: HandlerRegistration(
+                handler_id="",
+                handler=self.handle_direct,
+            )
+        )
+
+    def test_registration_non_callable_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: HandlerRegistration(
+                handler_id=self.direct_id,
+                handler="invalid",
+            )
+        )
+
+    def test_registration_is_frozen(self):
+
+        registration = HandlerRegistration(
+            handler_id=self.direct_id,
+            handler=self.handle_direct,
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            registration.handler_id = "changed"
+
+    # ==============================================
+    # 03 - REGISTRY HANDLER REFERENCE
+    # ==============================================
+
+    def test_registry_reference_creation(self):
+
+        reference = RegistryHandlerReference(
+            operation_id="basic.direct",
+            operation_version=1,
+            handler_id=self.direct_id,
+        )
+
+        self.assertEqual(
+            reference.operation_id,
+            "basic.direct",
+        )
+
+        self.assertEqual(
+            reference.operation_version,
+            1,
+        )
+
+        self.assertEqual(
+            reference.handler_id,
+            self.direct_id,
+        )
+
+    def test_registry_reference_invalid_operation(self):
+
+        for value in ("", "   ", None, 10):
+
+            with self.subTest(value=value):
+
+                self.assert_dispatcher_error(
+                    lambda: RegistryHandlerReference(
+                        operation_id=value,
+                        operation_version=1,
+                        handler_id=self.direct_id,
+                    )
+                )
+
+    def test_registry_reference_invalid_version(self):
+
+        for value in (
+            0,
+            -1,
+            True,
+            1.0,
+            "1",
+            None,
+        ):
+
+            with self.subTest(value=value):
+
+                self.assert_dispatcher_error(
+                    lambda: RegistryHandlerReference(
+                        operation_id="basic.direct",
+                        operation_version=value,
+                        handler_id=self.direct_id,
+                    )
+                )
+
+    def test_registry_reference_invalid_handler_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: RegistryHandlerReference(
+                operation_id="basic.direct",
+                operation_version=1,
+                handler_id="",
+            )
+        )
+
+    def test_registry_reference_serialization(self):
+
+        reference = RegistryHandlerReference(
+            operation_id="basic.direct",
+            operation_version=1,
+            handler_id=self.direct_id,
+        )
+
+        self.assertEqual(
+            reference.to_dict(),
+            {
+                "operation_id": "basic.direct",
+                "operation_version": 1,
+                "handler_id": self.direct_id,
+            },
+        )
+
+    def test_registry_reference_is_frozen(self):
+
+        reference = RegistryHandlerReference(
+            operation_id="basic.direct",
+            operation_version=1,
+            handler_id=self.direct_id,
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            reference.operation_version = 2
+
+    # ==============================================
+    # 04 - DISPATCHER INITIALIZATION
+    # ==============================================
+
+    def test_empty_dispatcher(self):
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+        self.assertEqual(
+            self.dispatcher.get_handler_ids(),
+            (),
+        )
+
+    def test_dispatcher_initially_unsealed(self):
+
+        self.assertFalse(
+            self.dispatcher.is_sealed
+        )
+
+    def test_dispatcher_constructor_registration(self):
+
+        dispatcher = HandlerDispatcher(
+            {
+                self.direct_id:
+                    self.handle_direct,
+            }
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            1,
+        )
+
+        self.assertTrue(
+            dispatcher.has_handler(
+                self.direct_id
+            )
+        )
+
+    def test_constructor_isolates_input_mapping(self):
+
+        handlers = {
+            self.direct_id:
+                self.handle_direct,
+        }
+
+        dispatcher = HandlerDispatcher(
+            handlers
+        )
+
+        handlers.clear()
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            1,
+        )
+
+    def test_handlers_mapping_is_read_only(self):
+
+        self.register_direct()
+
+        with self.assertRaises(TypeError):
+
+            self.dispatcher.handlers[
+                "new.handler"
+            ] = self.handle_direct
+
+    def test_handlers_mapping_is_snapshot(self):
+
+        snapshot = self.dispatcher.handlers
+
+        self.register_direct()
+
+        self.assertEqual(
+            len(snapshot),
+            0,
+        )
+
+        self.assertEqual(
+            len(self.dispatcher.handlers),
+            1,
+        )
+
+    # ==============================================
+    # 05 - SINGLE HANDLER REGISTRATION
+    # ==============================================
+
+    def test_register_single_handler(self):
+
+        self.register_direct()
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            1,
+        )
+
+    def test_register_multiple_individual_handlers(self):
+
+        self.register_direct()
+
+        self.dispatcher.register(
+            self.concat_id,
+            self.handle_concat,
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            2,
+        )
+
+    def test_duplicate_registration_rejected(self):
+
+        self.register_direct()
+
+        self.assert_dispatcher_error(
+            self.register_direct
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            1,
+        )
+
+    def test_duplicate_cannot_replace_original(self):
+
+        self.register_direct()
+
+        original = self.dispatcher.get_handler(
+            self.direct_id
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register(
+                self.direct_id,
+                self.handle_concat,
+            )
+        )
+
+        self.assertIs(
+            self.dispatcher.get_handler(
+                self.direct_id
+            ),
+            original,
+        )
+
+    def test_register_invalid_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register(
+                "",
+                self.handle_direct,
+            )
+        )
+
+    def test_register_non_callable(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register(
+                self.direct_id,
+                None,
+            )
+        )
+
+    # ==============================================
+    # 06 - BATCH REGISTRATION
+    # ==============================================
+
+    def test_register_mapping(self):
+
+        self.dispatcher.register_many(
+            {
+                self.direct_id:
+                    self.handle_direct,
+
+                self.concat_id:
+                    self.handle_concat,
+            }
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            2,
+        )
+
+    def test_register_registration_objects(self):
+
+        registrations = (
+            HandlerRegistration(
+                self.direct_id,
+                self.handle_direct,
+            ),
+
+            HandlerRegistration(
+                self.concat_id,
+                self.handle_concat,
+            ),
+        )
+
+        self.dispatcher.register_many(
+            registrations
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            2,
+        )
+
+    def test_register_generator(self):
+
+        registrations = (
+            HandlerRegistration(
+                handler_id,
+                self.handle_direct,
+            )
+            for handler_id in (
+                "test.first.v1",
+                "test.second.v1",
+            )
+        )
+
+        self.dispatcher.register_many(
+            registrations
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            2,
+        )
+
+    def test_register_empty_mapping(self):
+
+        self.dispatcher.register_many({})
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+    def test_register_empty_iterable(self):
+
+        self.dispatcher.register_many(())
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+    def test_duplicate_within_batch_rejected(self):
+
+        registrations = (
+            HandlerRegistration(
+                self.direct_id,
+                self.handle_direct,
+            ),
+
+            HandlerRegistration(
+                self.direct_id,
+                self.handle_concat,
+            ),
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                registrations
+            )
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+    def test_batch_existing_duplicate_is_atomic(self):
+
+        self.register_direct()
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                {
+                    self.concat_id:
+                        self.handle_concat,
+
+                    self.direct_id:
+                        self.handle_direct,
+                }
+            )
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            1,
+        )
+
+        self.assertFalse(
+            self.dispatcher.has_handler(
+                self.concat_id
+            )
+        )
+
+    def test_batch_invalid_callable_is_atomic(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                {
+                    self.direct_id:
+                        self.handle_direct,
+
+                    self.concat_id:
+                        None,
+                }
+            )
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+    def test_batch_invalid_registration_is_atomic(self):
+
+        registrations = (
+            HandlerRegistration(
+                self.direct_id,
+                self.handle_direct,
+            ),
+
+            "invalid registration",
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                registrations
+            )
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            0,
+        )
+
+    def test_batch_invalid_container(self):
+
+        for value in (
+            None,
+            10,
+            True,
+            "invalid",
+            b"invalid",
+        ):
+
+            with self.subTest(value=value):
+
+                self.assert_dispatcher_error(
+                    lambda:
+                    self.dispatcher.register_many(
+                        value
+                    )
+                )
+
+    def test_batch_rejects_raw_tuple_pairs(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                [
+                    (
+                        self.direct_id,
+                        self.handle_direct,
+                    )
+                ]
+            )
+        )
+
+    def test_failed_batch_preserves_existing_handlers(self):
+
+        self.register_direct()
+
+        before = dict(
+            self.dispatcher.handlers
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                {
+                    self.concat_id:
+                        self.handle_concat,
+
+                    "invalid.handler":
+                        123,
+                }
+            )
+        )
+
+        self.assertEqual(
+            dict(self.dispatcher.handlers),
+            before,
+        )
+
+    # ==============================================
+    # 07 - HANDLER LOOKUP
+    # ==============================================
+
+    def test_has_registered_handler(self):
+
+        self.register_direct()
+
+        self.assertTrue(
+            self.dispatcher.has_handler(
+                self.direct_id
+            )
+        )
+
+    def test_has_missing_handler(self):
+
+        self.assertFalse(
+            self.dispatcher.has_handler(
+                self.direct_id
+            )
+        )
+
+    def test_has_handler_invalid_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.has_handler("")
+        )
+
+    def test_get_registered_handler(self):
+
+        self.register_direct()
+
+        handler = self.dispatcher.get_handler(
+            self.direct_id
+        )
+
+        self.assertIs(
+            handler,
+            self.handle_direct,
+        )
+
+    def test_get_missing_handler(self):
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.get_handler(
+                self.direct_id
+            )
+        )
+
+        self.assertIn(
+            self.direct_id,
+            str(error),
+        )
+
+    def test_get_handler_invalid_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.get_handler(
+                None
+            )
+        )
+
+    def test_handler_ids_sorted(self):
+
+        self.dispatcher.register_many(
+            {
+                "z.handler.v1":
+                    self.handle_direct,
+
+                "a.handler.v1":
+                    self.handle_direct,
+
+                "m.handler.v1":
+                    self.handle_direct,
+            }
+        )
+
+        self.assertEqual(
+            self.dispatcher.get_handler_ids(),
+            (
+                "a.handler.v1",
+                "m.handler.v1",
+                "z.handler.v1",
+            ),
+        )
+
+    def test_lookup_is_case_sensitive(self):
+
+        self.register_direct()
+
+        self.assertFalse(
+            self.dispatcher.has_handler(
+                "BASIC.DIRECT.V1"
+            )
+        )
+
+    # ==============================================
+    # 08 - REAL REGISTRY INTEGRATION
+    # ==============================================
+
+    def test_registry_contains_81_enabled_operations(self):
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        self.assertEqual(
+            len(references),
+            81,
+        )
+
+    def test_registry_contains_81_unique_handler_ids(self):
+
+        handler_ids = (
+            self.get_required_handler_ids()
+        )
+
+        self.assertEqual(
+            len(set(handler_ids)),
+            81,
+        )
+
+    def test_registry_reference_types(self):
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        self.assertTrue(
+            all(
+                isinstance(
+                    reference,
+                    RegistryHandlerReference,
+                )
+                for reference in references
+            )
+        )
+
+    def test_registry_operation_versions(self):
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        self.assertTrue(
+            all(
+                reference.operation_version == 1
+                for reference in references
+            )
+        )
+
+    def test_registry_reference_order_is_deterministic(self):
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        keys = [
+            (
+                reference.operation_id,
+                reference.operation_version,
+            )
+            for reference in references
+        ]
+
+        self.assertEqual(
+            keys,
+            sorted(keys),
+        )
+
+    def test_registry_basic_direct_reference(self):
+
+        self.assertIn(
+            self.direct_id,
+            self.get_required_handler_ids(),
+        )
+
+    def test_registry_string_concat_reference(self):
+
+        self.assertIn(
+            self.concat_id,
+            self.get_required_handler_ids(),
+        )
+
+    def test_registry_handler_ids_match_context(self):
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        for reference in references:
+
+            with self.subTest(
+                operation=reference.operation_id
+            ):
+
+                expected = (
+                    self.compilation_context
+                    .get_handler_id(
+                        reference.operation_id,
+                        reference.operation_version,
+                    )
+                )
+
+                self.assertEqual(
+                    reference.handler_id,
+                    expected,
+                )
+
+    def test_registry_category_distribution(self):
+
+        expected = {
+            "basic": 5,
+            "string": 16,
+            "datetime": 12,
+            "numeric": 13,
+            "logical": 19,
+            "array": 10,
+            "structural": 6,
+        }
+
+        actual = {}
+
+        references = (
+            self.dispatcher.get_registry_references(
+                self.compilation_context
+            )
+        )
+
+        for reference in references:
+
+            category = (
+                reference.operation_id
+                .split(".", 1)[0]
+            )
+
+            actual[category] = (
+                actual.get(category, 0) + 1
+            )
+
+        self.assertEqual(
+            actual,
+            expected,
+        )
+
+    def test_registry_invalid_context(self):
+
+        self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.get_registry_references(
+                None
+            )
+        )
+
+    # ==============================================
+    # 09 - COVERAGE REPORT MODEL
+    # ==============================================
+
+    def make_reference(
+        self,
+        operation_id,
+        handler_id,
+        version=1,
+    ):
+
+        return RegistryHandlerReference(
+            operation_id=operation_id,
+            operation_version=version,
+            handler_id=handler_id,
+        )
+
+    def test_empty_coverage_report(self):
+
+        report = HandlerCoverageReport(
+            operations=(),
+            registered_handler_ids=(),
+        )
+
+        self.assertEqual(
+            report.operation_count,
+            0,
+        )
+
+        self.assertEqual(
+            report.coverage_percentage,
+            100.0,
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+        self.assertTrue(
+            report.is_exact_match
+        )
+
+    def test_coverage_report_invalid_reference(self):
+
+        self.assert_dispatcher_error(
+            lambda: HandlerCoverageReport(
+                operations=("invalid",),
+                registered_handler_ids=(),
+            )
+        )
+
+    def test_coverage_report_invalid_handler_id(self):
+
+        self.assert_dispatcher_error(
+            lambda: HandlerCoverageReport(
+                operations=(),
+                registered_handler_ids=("",),
+            )
+        )
+
+    def test_coverage_report_duplicate_handler_ids(self):
+
+        self.assert_dispatcher_error(
+            lambda: HandlerCoverageReport(
+                operations=(),
+                registered_handler_ids=(
+                    self.direct_id,
+                    self.direct_id,
+                ),
+            )
+        )
+
+    def test_coverage_report_duplicate_operations(self):
+
+        reference = self.make_reference(
+            "basic.direct",
+            self.direct_id,
+        )
+
+        self.assert_dispatcher_error(
+            lambda: HandlerCoverageReport(
+                operations=(
+                    reference,
+                    reference,
+                ),
+                registered_handler_ids=(),
+            )
+        )
+
+    def test_coverage_report_distinct_operation_versions(self):
+
+        report = HandlerCoverageReport(
+            operations=(
+                self.make_reference(
+                    "basic.direct",
+                    "basic.direct.v1",
+                    version=1,
+                ),
+
+                self.make_reference(
+                    "basic.direct",
+                    "basic.direct.v2",
+                    version=2,
+                ),
+            ),
+
+            registered_handler_ids=(
+                "basic.direct.v1",
+                "basic.direct.v2",
+            ),
+        )
+
+        self.assertEqual(
+            report.operation_count,
+            2,
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+    def test_multiple_operations_share_handler(self):
+
+        report = HandlerCoverageReport(
+            operations=(
+                self.make_reference(
+                    "test.first",
+                    "shared.handler.v1",
+                ),
+
+                self.make_reference(
+                    "test.second",
+                    "shared.handler.v1",
+                ),
+            ),
+
+            registered_handler_ids=(
+                "shared.handler.v1",
+            ),
+        )
+
+        self.assertEqual(
+            report.operation_count,
+            2,
+        )
+
+        self.assertEqual(
+            report.required_handler_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.implemented_operation_count,
+            2,
+        )
+
+        self.assertEqual(
+            report.implemented_handler_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.coverage_percentage,
+            100.0,
+        )
+
+    def test_shared_handler_missing(self):
+
+        report = HandlerCoverageReport(
+            operations=(
+                self.make_reference(
+                    "test.first",
+                    "shared.handler.v1",
+                ),
+
+                self.make_reference(
+                    "test.second",
+                    "shared.handler.v1",
+                ),
+            ),
+
+            registered_handler_ids=(),
+        )
+
+        self.assertEqual(
+            report.missing_handler_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.missing_operation_count,
+            2,
+        )
+
+    def test_coverage_report_sorts_registered_ids(self):
+
+        report = HandlerCoverageReport(
+            operations=(),
+
+            registered_handler_ids=(
+                "z.handler",
+                "a.handler",
+            ),
+        )
+
+        self.assertEqual(
+            report.registered_handler_ids,
+            (
+                "a.handler",
+                "z.handler",
+            ),
+        )
+
+    def test_coverage_report_is_frozen(self):
+
+        report = HandlerCoverageReport(
+            operations=(),
+            registered_handler_ids=(),
+        )
+
+        with self.assertRaises(
+            FrozenInstanceError
+        ):
+
+            report.operations = ()
+
+    def test_coverage_report_isolates_collections(self):
+
+        operations = [
+            self.make_reference(
+                "basic.direct",
+                self.direct_id,
+            )
+        ]
+
+        handlers = [
+            self.direct_id
+        ]
+
+        report = HandlerCoverageReport(
+            operations=operations,
+            registered_handler_ids=handlers,
+        )
+
+        operations.clear()
+        handlers.clear()
+
+        self.assertEqual(
+            report.operation_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.registered_handler_count,
+            1,
+        )
+
+    # ==============================================
+    # 10 - ACTUAL REGISTRY COVERAGE
+    # ==============================================
+
+    def test_empty_dispatcher_registry_coverage(self):
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.operation_count,
+            81,
+        )
+
+        self.assertEqual(
+            report.required_handler_count,
+            81,
+        )
+
+        self.assertEqual(
+            report.registered_handler_count,
+            0,
+        )
+
+        self.assertEqual(
+            report.missing_handler_count,
+            81,
+        )
+
+        self.assertEqual(
+            report.coverage_percentage,
+            0.0,
+        )
+
+        self.assertFalse(
+            report.is_complete
+        )
+
+    def test_single_handler_coverage(self):
+
+        self.register_direct()
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.implemented_handler_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.missing_handler_count,
+            80,
+        )
+
+        self.assertAlmostEqual(
+            report.coverage_percentage,
+            100 / 81,
+        )
+
+    def test_two_handler_coverage(self):
+
+        self.register_direct()
+
+        self.dispatcher.register(
+            self.concat_id,
+            self.handle_concat,
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.implemented_operation_count,
+            2,
+        )
+
+        self.assertEqual(
+            report.missing_operation_count,
+            79,
+        )
+
+    def test_complete_registry_coverage(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.operation_count,
+            81,
+        )
+
+        self.assertEqual(
+            report.implemented_handler_count,
+            81,
+        )
+
+        self.assertEqual(
+            report.missing_handler_count,
+            0,
+        )
+
+        self.assertEqual(
+            report.extra_handler_count,
+            0,
+        )
+
+        self.assertEqual(
+            report.coverage_percentage,
+            100.0,
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+        self.assertTrue(
+            report.is_exact_match
+        )
+
+    def test_missing_handler_identification(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers.pop(
+            self.direct_id
+        )
+
+        self.dispatcher.register_many(
+            handlers
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.missing_handler_ids,
+            (self.direct_id,),
+        )
+
+        self.assertEqual(
+            report.missing_handler_count,
+            1,
+        )
+
+    def test_extra_handler_identification(self):
+
+        self.dispatcher.register(
+            "unknown.handler.v1",
+            self.handle_direct,
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            report.extra_handler_ids,
+            ("unknown.handler.v1",),
+        )
+
+        self.assertEqual(
+            report.extra_handler_count,
+            1,
+        )
+
+        self.assertEqual(
+            report.implemented_handler_count,
+            0,
+        )
+
+    def test_complete_coverage_with_extra_handler(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.register(
+            "unknown.handler.v1",
+            self.handle_direct,
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+        self.assertFalse(
+            report.is_exact_match
+        )
+
+        self.assertEqual(
+            report.registered_handler_count,
+            82,
+        )
+
+    def test_implemented_operations(self):
+
+        self.register_direct()
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            len(report.implemented_operations),
+            1,
+        )
+
+        self.assertEqual(
+            report.implemented_operations[0]
+            .operation_id,
+            "basic.direct",
+        )
+
+    def test_missing_operations(self):
+
+        self.register_direct()
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        missing_ids = {
+            operation.handler_id
+            for operation in
+            report.missing_operations
+        }
+
+        self.assertNotIn(
+            self.direct_id,
+            missing_ids,
+        )
+
+        self.assertEqual(
+            len(missing_ids),
+            80,
+        )
+
+    def test_coverage_serialization(self):
+
+        self.register_direct()
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        serialized = report.to_dict()
+
+        self.assertEqual(
+            serialized["operation_count"],
+            81,
+        )
+
+        self.assertEqual(
+            serialized["implemented_handler_count"],
+            1,
+        )
+
+        self.assertEqual(
+            serialized["missing_handler_count"],
+            80,
+        )
+
+        self.assertEqual(
+            serialized["coverage_percentage"],
+            1.23,
+        )
+
+        json.dumps(
+            serialized,
+            allow_nan=False,
+        )
+
+    def test_coverage_deterministic_serialization(self):
+
+        first = HandlerDispatcher(
+            {
+                self.direct_id:
+                    self.handle_direct,
+
+                self.concat_id:
+                    self.handle_concat,
+            }
+        )
+
+        second = HandlerDispatcher(
+            {
+                self.concat_id:
+                    self.handle_concat,
+
+                self.direct_id:
+                    self.handle_direct,
+            }
+        )
+
+        self.assertEqual(
+            first.get_coverage(
+                self.compilation_context
+            ).to_dict(),
+
+            second.get_coverage(
+                self.compilation_context
+            ).to_dict(),
+        )
+
+    def test_coverage_snapshot_isolation(self):
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.register_direct()
+
+        self.assertEqual(
+            report.registered_handler_count,
+            0,
+        )
+
+        self.assertEqual(
+            self.dispatcher.get_coverage(
+                self.compilation_context
+            ).registered_handler_count,
+            1,
+        )
+
+    # ==============================================
+    # 11 - COVERAGE VALIDATION
+    # ==============================================
+
+    def test_validate_complete_coverage(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        report = self.dispatcher.validate_coverage(
+            self.compilation_context
+        )
+
+        self.assertTrue(
+            report.is_exact_match
+        )
+
+    def test_validate_incomplete_coverage(self):
+
+        error = self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.validate_coverage(
+                self.compilation_context
+            )
+        )
+
+        self.assertIn(
+            "81",
+            str(error),
+        )
+
+    def test_validate_missing_single_handler(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers.pop(
+            self.direct_id
+        )
+
+        self.dispatcher.register_many(
+            handlers
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.validate_coverage(
+                self.compilation_context
+            )
+        )
+
+        self.assertIn(
+            self.direct_id,
+            str(error),
+        )
+
+    def test_validate_rejects_extra_handlers(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.register(
+            "extra.handler.v1",
+            self.handle_direct,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.validate_coverage(
+                self.compilation_context
+            )
+        )
+
+        self.assertIn(
+            "extra.handler.v1",
+            str(error),
+        )
+
+    def test_validate_permits_extra_when_configured(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.register(
+            "extra.handler.v1",
+            self.handle_direct,
+        )
+
+        report = self.dispatcher.validate_coverage(
+            self.compilation_context,
+            reject_extra=False,
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+        self.assertFalse(
+            report.is_exact_match
+        )
+
+    def test_allow_extra_does_not_allow_missing(self):
+
+        self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.validate_coverage(
+                self.compilation_context,
+                reject_extra=False,
+            )
+        )
+
+    def test_validate_reports_missing_and_extra(self):
+
+        self.dispatcher.register(
+            "extra.handler.v1",
+            self.handle_direct,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.validate_coverage(
+                self.compilation_context
+            )
+        )
+
+        self.assertIn(
+            self.direct_id,
+            str(error),
+        )
+
+        self.assertIn(
+            "extra.handler.v1",
+            str(error),
+        )
+
+    def test_validate_invalid_reject_extra(self):
+
+        for value in (
+            None,
+            1,
+            "false",
+        ):
+
+            with self.subTest(value=value):
+
+                self.assert_dispatcher_error(
+                    lambda:
+                    self.dispatcher.validate_coverage(
+                        self.compilation_context,
+                        reject_extra=value,
+                    )
+                )
+
+    def test_validation_does_not_seal_dispatcher(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.validate_coverage(
+            self.compilation_context
+        )
+
+        self.assertFalse(
+            self.dispatcher.is_sealed
+        )
+
+    # ==============================================
+    # 12 - DISPATCHER SEALING
+    # ==============================================
+
+    def test_seal_complete_dispatcher(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        report = self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assertTrue(
+            self.dispatcher.is_sealed
+        )
+
+        self.assertTrue(
+            report.is_exact_match
+        )
+
+    def test_seal_incomplete_dispatcher_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.seal(
+                self.compilation_context
+            )
+        )
+
+        self.assertFalse(
+            self.dispatcher.is_sealed
+        )
+
+    def test_failed_seal_preserves_registrations(self):
+
+        self.register_direct()
+
+        before = dict(
+            self.dispatcher.handlers
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.seal(
+                self.compilation_context
+            )
+        )
+
+        self.assertEqual(
+            dict(self.dispatcher.handlers),
+            before,
+        )
+
+    def test_failed_seal_allows_registration(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.seal(
+                self.compilation_context
+            )
+        )
+
+        self.register_direct()
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            1,
+        )
+
+    def test_sealed_dispatcher_rejects_registration(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register(
+                "new.handler.v1",
+                self.handle_direct,
+            )
+        )
+
+        self.assertEqual(
+            self.dispatcher.handler_count,
+            81,
+        )
+
+    def test_sealed_dispatcher_rejects_batch(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.register_many(
+                {
+                    "new.handler.v1":
+                        self.handle_direct,
+                }
+            )
+        )
+
+    def test_sealed_dispatcher_rejects_empty_batch(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assert_dispatcher_error(
+            lambda:
+            self.dispatcher.register_many({})
+        )
+
+    def test_sealed_dispatcher_allows_lookup(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assertTrue(
+            callable(
+                self.dispatcher.get_handler(
+                    self.direct_id
+                )
+            )
+        )
+
+    def test_sealed_dispatcher_allows_coverage(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        report = self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.assertTrue(
+            report.is_exact_match
+        )
+
+    def test_repeated_sealing(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        first = self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        second = self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    def test_seal_rejects_extra_by_default(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.register(
+            "extra.handler.v1",
+            self.handle_direct,
+        )
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.seal(
+                self.compilation_context
+            )
+        )
+
+        self.assertFalse(
+            self.dispatcher.is_sealed
+        )
+
+    def test_seal_allows_extra_when_configured(self):
+
+        self.dispatcher.register_many(
+            self.make_complete_handlers()
+        )
+
+        self.dispatcher.register(
+            "extra.handler.v1",
+            self.handle_direct,
+        )
+
+        report = self.dispatcher.seal(
+            self.compilation_context,
+            reject_extra=False,
+        )
+
+        self.assertTrue(
+            self.dispatcher.is_sealed
+        )
+
+        self.assertTrue(
+            report.is_complete
+        )
+
+        self.assertFalse(
+            report.is_exact_match
+        )
+
+    # ==============================================
+    # 13 - HANDLER INVOCATION
+    # ==============================================
+
+    def test_dispatch_direct_handler(self):
+
+        self.register_direct()
+
+        result = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIsInstance(
+            result,
+            HandlerResult,
+        )
+
+        self.assertIsInstance(
+            result.expression,
+            ir.ColumnExpression,
+        )
+
+        self.assertEqual(
+            result.expression.path,
+            ("name",),
+        )
+
+    def test_dispatch_concat_handler(self):
+
+        context = (
+            self.fixture.make_concat_context()
+        )
+
+        self.dispatcher.register(
+            self.concat_id,
+            self.handle_concat,
+        )
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertEqual(
+            result.expression.function,
+            "concat_ws",
+        )
+
+        self.assertEqual(
+            len(result.expression.arguments),
+            3,
+        )
+
+    def test_dispatch_selects_correct_handler(self):
+
+        calls = []
+
+        def direct(context):
+
+            calls.append("direct")
+
+            return self.handle_direct(
+                context
+            )
+
+        def concat(context):
+
+            calls.append("concat")
+
+            return self.handle_concat(
+                context
+            )
+
+        self.dispatcher.register_many(
+            {
+                self.direct_id: direct,
+                self.concat_id: concat,
+            }
+        )
+
+        self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertEqual(
+            calls,
+            ["direct"],
+        )
+
+    def test_dispatch_passes_original_context(self):
+
+        received = []
+
+        def handler(context):
+
+            received.append(context)
+
+            return self.handle_direct(
+                context
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIs(
+            received[0],
+            self.handler_context,
+        )
+
+    def test_dispatch_returns_original_result(self):
+
+        expected = self.handle_direct(
+            self.handler_context
+        )
+
+        self.dispatcher.register(
+            self.direct_id,
+            lambda context: expected,
+        )
+
+        actual = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIs(
+            actual,
+            expected,
+        )
+
+    def test_dispatch_unsealed_development_mode(self):
+
+        self.register_direct()
+
+        self.assertFalse(
+            self.dispatcher.is_sealed
+        )
+
+        result = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIsInstance(
+            result,
+            HandlerResult,
+        )
+
+    def test_dispatch_sealed_production_mode(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers[self.direct_id] = (
+            self.handle_direct
+        )
+
+        self.dispatcher.register_many(
+            handlers
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        result = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIsInstance(
+            result,
+            HandlerResult,
+        )
+
+    def test_dispatch_missing_handler(self):
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                self.handler_context
+            ),
+            context=self.handler_context,
+        )
+
+        self.assertIn(
+            self.direct_id,
+            str(error),
+        )
+
+    def test_dispatch_invalid_context(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                None
+            )
+        )
+
+    def test_dispatch_is_deterministic(self):
+
+        self.register_direct()
+
+        first = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        second = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertEqual(
+            first.to_dict(),
+            second.to_dict(),
+        )
+
+    # ==============================================
+    # 14 - INDEPENDENT RESULT VALIDATION
+    # ==============================================
+
+    def assert_result_validation_error(
+        self,
+        handler,
+        *,
+        context=None,
+    ):
+
+        if context is None:
+
+            context = self.handler_context
+
+        self.dispatcher.register(
+            context.handler_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                context
+            )
+
+        error = captured.exception
+
+        self.assertEqual(
+            error.stage,
+            HANDLER_STAGE,
+        )
+
+        self.assertEqual(
+            error.node_id,
+            context.node_id,
+        )
+
+        self.assertEqual(
+            error.operation,
+            context.operation,
+        )
+
+        return error
+
+    def test_dispatch_accepts_direct_handler_result(self):
+
+        def handler(context):
+
+            return HandlerResult(
+                expression=context.get_expression(
+                    "value"
+                )
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        result = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertIsInstance(
+            result,
+            HandlerResult,
+        )
+
+    def test_dispatch_rejects_none_result(self):
+
+        self.assert_result_validation_error(
+            lambda context: None
+        )
+
+    def test_dispatch_rejects_raw_expression(self):
+
+        self.assert_result_validation_error(
+            lambda context:
+                context.get_expression("value")
+        )
+
+    def test_dispatch_rejects_dictionary_result(self):
+
+        self.assert_result_validation_error(
+            lambda context: {
+                "expression":
+                    context.get_expression("value")
+            }
+        )
+
+    def test_dispatch_rejects_wrong_output_type(self):
+
+        self.assert_result_validation_error(
+            lambda context: HandlerResult(
+                expression=ir.literal(
+                    10,
+                    self.fixture.integer,
+                )
+            )
+        )
+
+    def test_dispatch_rejects_additional_nullability(self):
+
+        self.assert_result_validation_error(
+            lambda context: HandlerResult(
+                expression=ir.column(
+                    ("nickname",),
+                    self.fixture.nullable_string,
+                )
+            )
+        )
+
+    def test_dispatch_accepts_more_precise_nullability(self):
+
+        context = (
+            self.fixture.make_nullable_context()
+        )
+
+        self.dispatcher.register(
+            context.handler_id,
+            lambda ctx: HandlerResult(
+                expression=self.fixture.name
+            ),
+        )
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertFalse(
+            result.data_type.nullable
+        )
+
+    def test_dispatch_rejects_wrong_runtime_check_node(self):
+
+        def handler(context):
+
+            return HandlerResult(
+                expression=context.get_expression(
+                    "value"
+                ),
+
+                runtime_checks=(
+                    RuntimeCheck(
+                        kind="test_check",
+                        node_id="wrong_node",
+                        operation=context.operation,
+                    ),
+                ),
+            )
+
+        self.assert_result_validation_error(
+            handler
+        )
+
+    def test_dispatch_rejects_wrong_runtime_check_operation(self):
+
+        def handler(context):
+
+            return HandlerResult(
+                expression=context.get_expression(
+                    "value"
+                ),
+
+                runtime_checks=(
+                    RuntimeCheck(
+                        kind="test_check",
+                        node_id=context.node_id,
+                        operation="wrong.operation",
+                    ),
+                ),
+            )
+
+        self.assert_result_validation_error(
+            handler
+        )
+
+    def test_dispatch_preserves_runtime_checks(self):
+
+        def handler(context):
+
+            check = context.runtime_check(
+                "test_check",
+                details={
+                    "port": "value",
+                },
+            )
+
+            return context.result(
+                context.get_expression("value"),
+                runtime_checks=(check,),
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        result = self.dispatcher.dispatch(
+            self.handler_context
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            1,
+        )
+
+        self.assertEqual(
+            result.runtime_checks[0].kind,
+            "test_check",
+        )
+
+    # ==============================================
+    # 15 - ERROR PROPAGATION
+    # ==============================================
+
+    def test_dispatcher_error_without_context(self):
+
+        error = dispatcher_error(
+            "Example error"
+        )
+
+        self.assertEqual(
+            error.stage,
+            DISPATCHER_STAGE,
+        )
+
+        self.assertIsNone(
+            error.node_id
+        )
+
+    def test_dispatcher_error_with_context(self):
+
+        error = dispatcher_error(
+            "Example error",
+            context=self.handler_context,
+        )
+
+        self.assertEqual(
+            error.node_id,
+            self.handler_context.node_id,
+        )
+
+        self.assertEqual(
+            error.operation,
+            self.handler_context.operation,
+        )
+
+        self.assertEqual(
+            error.field_pointer,
+            self.handler_context.target,
+        )
+
+    def test_dispatch_wraps_unexpected_exception(self):
+
+        def handler(context):
+
+            raise ValueError(
+                "Unexpected failure"
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                self.handler_context
+            ),
+            context=self.handler_context,
+        )
+
+        self.assertIn(
+            "ValueError",
+            str(error),
+        )
+
+        self.assertIn(
+            "Unexpected failure",
+            str(error),
+        )
+
+        self.assertIsInstance(
+            error.__cause__,
+            ValueError,
+        )
+
+    def test_dispatch_wraps_handler_type_error(self):
+
+        def invalid_signature():
+
+            return None
+
+        self.dispatcher.register(
+            self.direct_id,
+            invalid_signature,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                self.handler_context
+            ),
+            context=self.handler_context,
+        )
+
+        self.assertIsInstance(
+            error.__cause__,
+            TypeError,
+        )
+
+    def test_dispatch_preserves_contextual_error(self):
+
+        expected = self.handler_context.error(
+            "Handler failure"
+        )
+
+        def handler(context):
+
+            raise expected
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        self.assertIs(
+            captured.exception,
+            expected,
+        )
+
+    def test_dispatch_preserves_original_error_stage(self):
+
+        def handler(context):
+
+            raise CompilationError(
+                "Expression failure",
+                stage="expression_construction",
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        self.assertEqual(
+            captured.exception.stage,
+            "expression_construction",
+        )
+
+    def test_dispatch_adds_missing_node_context(self):
+
+        def handler(context):
+
+            raise CompilationError(
+                "Expression failure",
+                stage="expression_construction",
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        error = captured.exception
+
+        self.assertEqual(
+            error.node_id,
+            self.handler_context.node_id,
+        )
+
+        self.assertEqual(
+            error.operation,
+            self.handler_context.operation,
+        )
+
+        self.assertEqual(
+            error.field_pointer,
+            self.handler_context.target,
+        )
+
+    def test_dispatch_preserves_specific_field_pointer(self):
+
+        pointer = "#/properties/name"
+
+        def handler(context):
+
+            raise CompilationError(
+                "Source field failure",
+                stage="expression_construction",
+                field_pointer=pointer,
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        self.assertEqual(
+            captured.exception.field_pointer,
+            pointer,
+        )
+
+    def test_dispatch_rejects_error_with_wrong_node(self):
+
+        def handler(context):
+
+            raise CompilationError(
+                "Invalid node error",
+                stage="expression_construction",
+                node_id="wrong_node",
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                self.handler_context
+            ),
+            context=self.handler_context,
+        )
+
+        self.assertIn(
+            "incorrect transformation node",
+            str(error),
+        )
+
+    def test_dispatch_rejects_error_with_wrong_operation(self):
+
+        def handler(context):
+
+            raise CompilationError(
+                "Invalid operation error",
+                stage="expression_construction",
+                operation="wrong.operation",
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        error = self.assert_dispatcher_error(
+            lambda: self.dispatcher.dispatch(
+                self.handler_context
+            ),
+            context=self.handler_context,
+        )
+
+        self.assertIn(
+            "incorrect transformation operation",
+            str(error),
+        )
+
+    def test_dispatch_preserves_exception_cause(self):
+
+        original = CompilationError(
+            "Original failure",
+            stage="expression_construction",
+        )
+
+        def handler(context):
+
+            raise original
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        self.assertIs(
+            captured.exception.__cause__,
+            original,
+        )
+
+    def test_dispatch_does_not_swallow_keyboard_interrupt(self):
+
+        def handler(context):
+
+            raise KeyboardInterrupt()
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            KeyboardInterrupt
+        ):
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+    def test_dispatch_does_not_swallow_system_exit(self):
+
+        def handler(context):
+
+            raise SystemExit(1)
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            SystemExit
+        ):
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+    def test_dispatch_contextualizes_real_ir_error(self):
+
+        def handler(context):
+
+            expression = ir.function(
+                "untrusted_function",
+                context.get_expression("value"),
+                data_type=context.output_type,
+            )
+
+            return context.result(
+                expression
+            )
+
+        self.dispatcher.register(
+            self.direct_id,
+            handler,
+        )
+
+        with self.assertRaises(
+            CompilationError
+        ) as captured:
+
+            self.dispatcher.dispatch(
+                self.handler_context
+            )
+
+        self.assertEqual(
+            captured.exception.stage,
+            "expression_construction",
+        )
+
+        self.assertEqual(
+            captured.exception.node_id,
+            self.handler_context.node_id,
+        )
+
+    # ==============================================
+    # 16 - DISPATCHER FACTORY
+    # ==============================================
+
+    def test_factory_empty_dispatcher(self):
+
+        dispatcher = create_dispatcher()
+
+        self.assertIsInstance(
+            dispatcher,
+            HandlerDispatcher,
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            0,
+        )
+
+        self.assertFalse(
+            dispatcher.is_sealed
+        )
+
+    def test_factory_partial_mapping(self):
+
+        dispatcher = create_dispatcher(
+            {
+                self.direct_id:
+                    self.handle_direct,
+            }
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            1,
+        )
+
+        self.assertFalse(
+            dispatcher.is_sealed
+        )
+
+    def test_factory_registration_iterable(self):
+
+        dispatcher = create_dispatcher(
+            (
+                HandlerRegistration(
+                    self.direct_id,
+                    self.handle_direct,
+                ),
+            )
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            1,
+        )
+
+    def test_factory_complete_dispatcher(self):
+
+        dispatcher = create_dispatcher(
+            self.make_complete_handlers(),
+            context=self.compilation_context,
+            require_complete=True,
+        )
+
+        self.assertTrue(
+            dispatcher.is_sealed
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            81,
+        )
+
+    def test_factory_complete_without_context_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                require_complete=True
+            )
+        )
+
+    def test_factory_incomplete_production_rejected(self):
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                {
+                    self.direct_id:
+                        self.handle_direct,
+                },
+                context=self.compilation_context,
+                require_complete=True,
+            )
+        )
+
+    def test_factory_invalid_context(self):
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                context="invalid"
+            )
+        )
+
+    def test_factory_invalid_require_complete(self):
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                require_complete=1
+            )
+        )
+
+    def test_factory_invalid_reject_extra(self):
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                reject_extra="false"
+            )
+        )
+
+    def test_factory_rejects_extra_handlers(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers["extra.handler.v1"] = (
+            self.handle_direct
+        )
+
+        self.assert_dispatcher_error(
+            lambda: create_dispatcher(
+                handlers,
+                context=self.compilation_context,
+                require_complete=True,
+            )
+        )
+
+    def test_factory_permits_extra_handlers(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers["extra.handler.v1"] = (
+            self.handle_direct
+        )
+
+        dispatcher = create_dispatcher(
+            handlers,
+            context=self.compilation_context,
+            require_complete=True,
+            reject_extra=False,
+        )
+
+        self.assertTrue(
+            dispatcher.is_sealed
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            82,
+        )
+
+    def test_factory_context_without_complete_requirement(self):
+
+        dispatcher = create_dispatcher(
+            {
+                self.direct_id:
+                    self.handle_direct,
+            },
+            context=self.compilation_context,
+        )
+
+        self.assertFalse(
+            dispatcher.is_sealed
+        )
+
+        self.assertEqual(
+            dispatcher.handler_count,
+            1,
+        )
+
+    # ==============================================
+    # 17 - TRUSTED DISPATCH BOUNDARY
+    # ==============================================
+
+    def test_unknown_id_is_not_dynamically_imported(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.get_handler(
+                "os.system"
+            )
+        )
+
+    def test_handler_id_is_not_evaluated(self):
+
+        self.assert_dispatcher_error(
+            lambda: self.dispatcher.get_handler(
+                "__import__('os')"
+            )
+        )
+
+    def test_registry_lookup_does_not_execute_handlers(self):
+
+        calls = []
+
+        def handler(context):
+
+            calls.append(context)
+
+            raise AssertionError(
+                "Must not execute during coverage"
+            )
+
+        self.dispatcher.register_many(
+            {
+                handler_id: handler
+                for handler_id in
+                self.get_required_handler_ids()
+            }
+        )
+
+        self.dispatcher.get_coverage(
+            self.compilation_context
+        )
+
+        self.dispatcher.seal(
+            self.compilation_context
+        )
+
+        self.assertEqual(
+            calls,
+            [],
+        )
+
+    # ==============================================
+    # 18 - COMPILER INTEGRATION
+    # ==============================================
+
+    def test_dispatch_chained_node_reference(self):
+
+        first = self.semantic_fixture.node(
+            "string.trim",
+            bindings={
+                "value": [
+                    self.semantic_fixture.source(
+                        "name"
+                    )
+                ]
+            },
+            node_id="n1",
+            target=None,
+        )
+
+        second = self.semantic_fixture.node(
+            "string.upper",
+            bindings={
+                "value": [
+                    self.semantic_fixture.reference(
+                        "n1"
+                    )
+                ]
+            },
+            node_id="n2",
+        )
+
+        context = self.fixture.make_context(
+            [first, second],
+            node_id="n2",
+        )
+
+        def handle_upper(ctx):
+
+            return ctx.result(
+                ir.function(
+                    "upper",
+                    ctx.get_expression("value"),
+                    data_type=ctx.output_type,
+                )
+            )
+
+        self.dispatcher.register(
+            context.handler_id,
+            handle_upper,
+        )
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertEqual(
+            ir.get_node_references(
+                result.expression
+            ),
+            ("n1",),
+        )
+
+    def test_dispatch_safe_cast(self):
+
+        context = self.fixture.make_cast_context(
+            error_policy="return_null"
+        )
+
+        def handle_cast(ctx):
+
+            return ctx.result(
+                ctx.explicit_cast(
+                    ctx.get_expression("value"),
+                    ctx.get_type_parameter(
+                        "target_type"
+                    ),
+                )
+            )
+
+        self.dispatcher.register(
+            context.handler_id,
+            handle_cast,
+        )
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertEqual(
+            result.expression.mode,
+            ir.CastMode.SAFE,
+        )
+
+        self.assertTrue(
+            result.data_type.nullable
+        )
+
+    def test_dispatch_structural_object(self):
+
+        context = (
+            self.fixture.make_object_context()
+        )
+
+        def handle_object(ctx):
+
+            fields = tuple(
+                ir.NamedExpression(
+                    name=item.metadata[
+                        "field_name"
+                    ],
+                    value=item.expression,
+                )
+                for item in ctx.get_inputs(
+                    "fields"
+                )
+            )
+
+            return ctx.result(
+                ir.StructExpression(
+                    fields=fields,
+                    data_type=ctx.output_type,
+                )
+            )
+
+        self.dispatcher.register(
+            context.handler_id,
+            handle_object,
+        )
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertEqual(
+            tuple(
+                field.name
+                for field in
+                result.expression.fields
+            ),
+            (
+                "fullName",
+                "age",
+            ),
+        )
+
+    def test_dispatch_does_not_duplicate_stage_one_checks(self):
+
+        node = self.semantic_fixture.node(
+            "basic.direct",
+            bindings={
+                "value": [
+                    self.semantic_fixture.source(
+                        "nickname"
+                    )
+                ]
+            },
+        )
+
+        context = self.fixture.make_context(
+            [node]
+        )
+
+        self.assertGreater(
+            len(context.node.runtime_checks),
+            0,
+        )
+
+        self.register_direct()
+
+        result = self.dispatcher.dispatch(
+            context
+        )
+
+        self.assertEqual(
+            result.runtime_check_count,
+            0,
+        )
+
+    def test_production_dispatcher_with_real_test_handler(self):
+
+        handlers = self.make_complete_handlers()
+
+        handlers[self.direct_id] = (
+            self.handle_direct
+        )
+
+        handlers[self.concat_id] = (
+            self.handle_concat
+        )
+
+        dispatcher = create_dispatcher(
+            handlers,
+            context=self.compilation_context,
+            require_complete=True,
+        )
+
+        direct_result = dispatcher.dispatch(
+            self.handler_context
+        )
+
+        concat_result = dispatcher.dispatch(
+            self.fixture.make_concat_context()
+        )
+
+        self.assertIsInstance(
+            direct_result.expression,
+            ir.ColumnExpression,
+        )
+
+        self.assertIsInstance(
+            concat_result.expression,
+            ir.FunctionExpression,
+        )
+
+        self.assertEqual(
+            concat_result.expression.function,
+            "concat_ws",
+        )
+
+        self.assertTrue(
+            dispatcher.is_sealed
+        )
+
+
 if __name__ == "__main__":
 
     unittest.main(verbosity=2)
