@@ -1,10 +1,12 @@
 """Basic transformations and shared, registry-driven operand promotion."""
 
 from decimal import Decimal
+from sys import float_info
 from typing import Any
 
 from app.compiler.expressions import (
-    Expression, cast, function, same_type_shape,
+    BinaryOperator as Op, CastMode, Expression, binary, cast, conditional,
+    function, same_type_shape,
 )
 from app.compiler.type_system import LogicalType
 from .base import HandlerContext, HandlerResult, mutable_value
@@ -69,10 +71,74 @@ def handle_direct(ctx: HandlerContext) -> HandlerResult:
     return ctx.result(ctx.get_expression("value"))
 
 
+def is_non_null(ctx: HandlerContext, value: Expression) -> Expression:
+    return function("isnotnull", value, data_type=ctx.primitive_type("boolean"))
+
+
+def is_null(ctx: HandlerContext, value: Expression) -> Expression:
+    return function("isnull", value, data_type=ctx.primitive_type("boolean"))
+
+
+def combine(ctx: HandlerContext, operator: Op, *values: Expression) -> Expression:
+    """Combine predicates without introducing untyped SQL or unsafe evaluation."""
+    if not values:
+        return ctx.make_literal(operator == Op.AND, ctx.primitive_type("boolean"))
+    result = values[0]
+    for value in values[1:]:
+        result = binary(operator, result, value, ctx.primitive_type(
+            "boolean", nullable=result.data_type.nullable or value.data_type.nullable))
+    return result
+
+
+def non_finite(ctx: HandlerContext, value: Expression) -> Expression:
+    """Detect non-JSON floating values, including overflow to infinity."""
+    if value.data_type.name not in {"float", "double"}:
+        return ctx.make_literal(False, ctx.primitive_type("boolean"))
+    limit = ctx.make_literal(
+        3.4028234663852886e38 if value.data_type.name == "float" else float_info.max,
+        ctx.primitive_type("double"),
+    )
+    return combine(ctx, Op.OR,
+        function("isnan", value, data_type=ctx.primitive_type("boolean")),
+        binary(Op.GREATER_THAN,
+               function("abs", value, data_type=value.data_type),
+               limit, ctx.primitive_type("boolean", nullable=value.data_type.nullable)),
+    )
+
+
+def checked_result(ctx: HandlerContext, value: Expression, *, eligible: Expression,
+                   code: str, message: str) -> HandlerResult:
+    """Classify null-on-error/overflow without turning ordinary input nulls into errors.
+
+    The supplied value must already be safe to evaluate in ANSI mode. A rejected
+    row may have a null placeholder; the compiler retains its declared output type
+    for downstream accepted-row type checking.
+    """
+    invalid = is_null(ctx, value)
+    if value.data_type.name in {"float", "double"}:
+        invalid = combine(ctx, Op.OR, invalid, non_finite(ctx, value))
+    predicate = combine(ctx, Op.AND, eligible, invalid)
+    failures = ((ctx.record_failure(predicate, code=code, message=message),)
+                if ctx.fails_on_error else ())
+    dtype = ctx.output_type.with_nullable(True)
+    # Null-on-error policies must suppress infinity/NaN as well as SQL NULL.
+    # The same safe placeholder is used for rejected rows.
+    safe = (conditional(non_finite(ctx, value), ctx.make_null(dtype), value, dtype)
+            if value.data_type.name in {"float", "double"} else value)
+    return ctx.safe_result(safe, failures=failures)
+
+
 def handle_cast(ctx: HandlerContext) -> HandlerResult:
-    return ctx.result(ctx.explicit_cast(
-        ctx.get_expression("value"), ctx.get_type_parameter("target_type")
-    ))
+    value = ctx.get_expression("value")
+    target = ctx.get_type_parameter("target_type")
+    if value.data_type.name == "null":
+        # Preserve registry validation while avoiding a meaningless complex TRY_CAST.
+        converted = ctx.explicit_cast(value, target, mode=CastMode.SAFE)
+        return ctx.safe_result(ctx.make_null(converted.data_type))
+    converted = ctx.explicit_cast(value, target, mode=CastMode.SAFE)
+    return checked_result(ctx, converted, eligible=is_non_null(ctx, value),
+                          code="CAST_FAILED",
+                          message="Value cannot be converted to the requested type.")
 
 
 def handle_constant(ctx: HandlerContext) -> HandlerResult:

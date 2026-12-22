@@ -1,12 +1,13 @@
 """Struct, map and JSON transformations."""
 
 from app.compiler.expressions import (
-    FieldExpression, MapEntry, MapExpression, NamedExpression, StructExpression,
+    ArrayExpression, BinaryOperator as Op, FieldExpression, LiteralExpression,
+    MapEntry, MapExpression, NamedExpression, StructExpression, binary,
     conditional, function, native, schema_argument,
 )
 from app.compiler.type_system import FieldType
 from .base import HandlerContext, HandlerResult
-from .basic import promote_all
+from .basic import checked_result, combine, is_non_null, is_null, promote_all
 
 
 def handle_object(ctx: HandlerContext) -> HandlerResult:
@@ -33,10 +34,26 @@ def handle_map(ctx: HandlerContext) -> HandlerResult:
     keys = ctx.get_expressions("keys")
     values = promote_all(ctx, ctx.get_expressions("values"), ctx.output_type.value_type)
     ctx.require(len(keys) == len(values), "Map requires equal numbers of keys and values.")
-    # Stage 1 already emits non_null_unique_map_keys for dynamic keys.
-    # The script must retain Spark's duplicate-key EXCEPTION policy.
     entries = tuple(MapEntry(key=k, value=v) for k, v in zip(keys, values))
-    return ctx.result(MapExpression(entries=entries, data_type=ctx.output_type))
+    result = MapExpression(entries=entries, data_type=ctx.output_type)
+    # Literal-only uniqueness is established by Stage 1 and MapExpression.
+    if all(isinstance(key, LiteralExpression) for key in keys):
+        return ctx.safe_result(result)
+
+    # Never invoke Spark map() until dynamic NULL and duplicate keys have
+    # been excluded. Do not change the job-wide mapKeyDedupPolicy.
+    key_array = ArrayExpression(elements=keys,
+        data_type=ctx.types.array(ctx.primitive_type("string", nullable=True)))
+    distinct = function("array_distinct", key_array, data_type=key_array.data_type)
+    integer = ctx.primitive_type("integer")
+    duplicate = binary(Op.NOT_EQUAL, function("array_size", distinct, data_type=integer),
+                       ctx.make_literal(len(keys), integer), ctx.primitive_type("boolean"))
+    invalid = combine(ctx, Op.OR, duplicate, *(is_null(ctx, key) for key in keys))
+    dtype = ctx.output_type.with_nullable(True)
+    guarded = conditional(invalid, ctx.make_null(dtype), result, dtype)
+    return ctx.safe_result(guarded, failures=(ctx.record_failure(
+        invalid, code="NON_NULL_UNIQUE_MAP_KEYS",
+        message="Map keys must be non-null and unique."),))
 
 
 def handle_map_value(ctx):
@@ -48,30 +65,40 @@ def handle_map_value(ctx):
 def handle_parse_json(ctx: HandlerContext) -> HandlerResult:
     schema = ctx.get_type_parameter("schema")
     value = ctx.get_expression("value")
-    if ctx.fails_on_error:
-        return ctx.result(function("from_json", value, schema_argument(schema),
-                                   native({"mode": "FAILFAST"}), data_type=ctx.output_type))
-
-    # A plain PERMISSIVE struct parse can produce a partially null struct,
-    # not a null value. Wrap the payload in a struct with a corrupt-record
-    # field so malformed data can be discarded as a whole, for all three
-    # supported schema shapes. The wrapper names are outside the payload.
+    # Use a permissive wrapped struct for both policies. The corrupt-record
+    # field lets us distinguish parsing failures from ordinary source NULL.
     payload = "__mapping_payload"
     corrupt = "__mapping_corrupt_record"
     string = ctx.primitive_type("string", nullable=True)
+    # Use a singleton array inside the wrapper, so comma-separated JSON
+    # documents cannot silently become additional wrapper properties.
+    payload_array = ctx.types.array(schema.with_nullable(True), nullable=True)
     wrapper = ctx.types.object((
-        FieldType(name=payload, data_type=schema.with_nullable(True), required=False),
+        FieldType(name=payload, data_type=payload_array, required=False),
         FieldType(name=corrupt, data_type=string, required=False),
     ), nullable=True)
-    wrapped = function("concat_ws", native(""), ctx.make_literal('{"' + payload + '":'),
-                       value, ctx.make_literal("}"), data_type=ctx.primitive_type("string"))
+    # The JSON payload must be an object/map or array, not a scalar/null. Check
+    # its outer shape before introducing wrapper fields.
+    pattern = r"(?s)^\s*\[.*\]\s*$" if schema.name == "array" else r"(?s)^\s*\{.*\}\s*$"
+    matches = function("rlike", value, native(pattern),
+                       data_type=ctx.primitive_type("boolean", nullable=True))
+    wrapped = function("concat", ctx.make_literal('{"' + payload + '":['),
+                       value, ctx.make_literal("]}"), data_type=string)
     parsed = function("from_json", wrapped, schema_argument(wrapper),
-                      native({"mode": "PERMISSIVE", "columnNameOfCorruptRecord": corrupt}),
+                      native({"mode": "PERMISSIVE", "columnNameOfCorruptRecord": corrupt,
+                              "allowSingleQuotes": "false", "allowNonNumericNumbers": "false"}),
                       data_type=wrapper)
     error = FieldExpression(value=parsed, field_name=corrupt, data_type=string)
-    result = FieldExpression(value=parsed, field_name=payload, data_type=ctx.output_type)
-    invalid = function("isnotnull", error, data_type=ctx.primitive_type("boolean"))
-    return ctx.result(conditional(invalid, ctx.make_null(), result, ctx.output_type))
+    dtype = ctx.output_type.with_nullable(True)
+    items = FieldExpression(value=parsed, field_name=payload, data_type=payload_array)
+    integer = ctx.primitive_type("integer")
+    singleton = binary(Op.EQUAL, function("array_size", items, data_type=integer.with_nullable(True)),
+                       ctx.make_literal(1, integer), ctx.primitive_type("boolean", nullable=True))
+    result = function("get", items, ctx.make_literal(0, integer), data_type=dtype)
+    clean = combine(ctx, Op.AND, matches, is_null(ctx, error), singleton)
+    safe = conditional(clean, result, ctx.make_null(dtype), dtype)
+    return checked_result(ctx, safe, eligible=is_non_null(ctx, value),
+                          code="JSON_PARSE_FAILED", message="Invalid JSON for the configured parse schema.")
 
 
 def handle_serialize_json(ctx: HandlerContext) -> HandlerResult:

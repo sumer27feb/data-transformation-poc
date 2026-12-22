@@ -1,11 +1,16 @@
-"""String transformations using Spark 3.5 Column function signatures."""
+"""String transformations using Spark 3.5 Column function signatures.
+
+Regex patterns, capture indexes and replacement templates are mapping parameters,
+not record inputs. Invalid regex configuration remains a job/configuration error.
+Non-matches retain Spark's native empty-string/unchanged-value semantics.
+"""
 
 from app.compiler.expressions import function, native
 from .base import HandlerContext, HandlerResult
 
 
 def _value(ctx: HandlerContext, name: str, *args) -> HandlerResult:
-    return ctx.result(function(name, ctx.get_expression("value"), *args,
+    return ctx.safe_result(function(name, ctx.get_expression("value"), *args,
                                data_type=ctx.output_type))
 
 
@@ -17,7 +22,7 @@ def _int32(ctx: HandlerContext, name: str, default=None):
 
 
 def handle_concat(ctx: HandlerContext) -> HandlerResult:
-    return ctx.result(function("concat_ws", native(ctx.get_string_parameter("delimiter", " ")),
+    return ctx.safe_result(function("concat_ws", native(ctx.get_string_parameter("delimiter", " ")),
                                *ctx.get_expressions("values"), data_type=ctx.output_type))
 
 

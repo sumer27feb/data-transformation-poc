@@ -1,6 +1,6 @@
 """Array transformations; extraction indexes are zero-based."""
 
-from app.compiler.expressions import ArrayExpression, function, native
+from app.compiler.expressions import ArrayExpression, CastMode, cast, function, native
 from .base import HandlerContext, HandlerResult
 from .basic import promote, promote_all
 
@@ -12,8 +12,13 @@ def handle_construct(ctx: HandlerContext) -> HandlerResult:
 
 def handle_extract(ctx):
     # get returns null for negative and out-of-range indices, even in ANSI mode.
-    return ctx.result(function("get", ctx.get_expression("value"), ctx.get_expression("index"),
-                               data_type=ctx.output_type))
+    # Stage 1 admits integer indexes. Keep the INT requirement explicit for
+    # any future widened inputs; unrepresentable indexes are out of range.
+    index = ctx.get_expression("index")
+    if index.data_type.name != "integer":
+        index = cast(index, ctx.primitive_type("integer", nullable=True), mode=CastMode.SAFE)
+    return ctx.safe_result(function("get", ctx.get_expression("value"), index,
+                                    data_type=ctx.output_type))
 
 
 def _value(ctx, name, *args):
