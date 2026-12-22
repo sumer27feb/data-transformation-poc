@@ -30,3 +30,23 @@ S3_MAPPING_CONFIG_PREFIX = os.getenv(
     "S3_MAPPING_CONFIG_PREFIX",
     "metadata/mapping_configs/"
 )
+
+S3_PYSPARK_ARTIFACT_PREFIX = os.getenv(
+    "S3_PYSPARK_ARTIFACT_PREFIX",
+    "artifacts/pyspark/"
+)
+
+S3_JOB_EXECUTION_PREFIX = os.getenv(
+    "S3_JOB_EXECUTION_PREFIX",
+    "metadata/job_executions/"
+)
+
+S3_PROCESSED_PREFIX = os.getenv(
+    "S3_PROCESSED_PREFIX",
+    "processed/"
+)
+
+S3_TEMP_PREFIX = os.getenv(
+    "S3_TEMP_PREFIX",
+    "temp/"
+)
