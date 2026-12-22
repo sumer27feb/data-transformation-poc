@@ -17318,6 +17318,20 @@ class TestTransformationHandlers(unittest.TestCase):
             )
         )
 
+    def assert_record_failure(self, result):
+        self.assertTrue(result.failures, "Expected record-level failure predicates")
+        self.assertFalse(any(isinstance(e, ir.FailureExpression)
+                             for e in ir.walk_expression(result.expression)))
+        for failure in result.failures:
+            self.assertIsInstance(failure, ir.FailurePredicate)
+            self.assertEqual(failure.stage, ir.FailureStage.TRANSFORMATION)
+            self.assertEqual(failure.predicate.data_type.name, "boolean")
+            self.assertTrue(failure.code)
+            self.assertTrue(failure.message)
+            self.assertTrue(failure.node_id)
+            self.assertFalse(any(isinstance(e, ir.FailureExpression)
+                                 for e in ir.walk_expression(failure.predicate)))
+
     def string_operation(
         self, operation, function_name, parameters=None
     ):
@@ -17446,8 +17460,10 @@ class TestTransformationHandlers(unittest.TestCase):
             result.expression, ir.CastExpression
         )
         self.assertEqual(
-            result.expression.mode, ir.CastMode.STRICT
+            result.expression.mode, ir.CastMode.SAFE
         )
+
+        self.assert_record_failure(result)
 
     def test_basic_cast_return_null(self):
         result = self.compile_operation(
@@ -17462,6 +17478,8 @@ class TestTransformationHandlers(unittest.TestCase):
             result.expression.mode, ir.CastMode.SAFE
         )
         self.assertTrue(result.data_type.nullable)
+
+        self.assertEqual(result.failures, ())
 
     def test_basic_constant(self):
         result = self.compile_operation(
@@ -17646,8 +17664,8 @@ class TestTransformationHandlers(unittest.TestCase):
             target_schema=self.date_schema(),
         )
 
-        self.assert_function(result, "to_date")
-        self.assert_kind(result, ir.FailureExpression)
+        self.assert_function(result, "try_to_timestamp")
+        self.assert_record_failure(result)
 
     def test_datetime_parse_date_return_null(self):
         result = self.compile_operation(
@@ -17661,6 +17679,8 @@ class TestTransformationHandlers(unittest.TestCase):
         self.assert_function(result, "try_to_timestamp")
         self.assertTrue(result.data_type.nullable)
 
+        self.assertEqual(result.failures, ())
+
     def test_datetime_parse_timestamp(self):
         result = self.compile_operation(
             "datetime.parse_timestamp",
@@ -17669,8 +17689,8 @@ class TestTransformationHandlers(unittest.TestCase):
             target_schema=self.timestamp_schema(),
         )
 
-        self.assert_function(result, "to_timestamp")
-        self.assert_kind(result, ir.FailureExpression)
+        self.assert_function(result, "try_to_timestamp")
+        self.assert_record_failure(result)
 
     def test_datetime_parse_timestamp_return_null(self):
         result = self.compile_operation(
@@ -17683,6 +17703,8 @@ class TestTransformationHandlers(unittest.TestCase):
 
         self.assert_function(result, "try_to_timestamp")
         self.assertTrue(result.data_type.nullable)
+
+        self.assertEqual(result.failures, ())
 
     def test_datetime_format(self):
         result = self.compile_operation(
@@ -17709,7 +17731,9 @@ class TestTransformationHandlers(unittest.TestCase):
         )
 
         self.assert_function(result, "date_format")
-        self.assert_function(result, "to_date")
+        self.assert_function(result, "try_to_timestamp")
+
+        self.assert_record_failure(result)
 
     def test_datetime_reformat_return_null(self):
         result = self.compile_operation(
@@ -17725,6 +17749,8 @@ class TestTransformationHandlers(unittest.TestCase):
 
         self.assert_function(result, "try_to_timestamp")
         self.assert_function(result, "date_format")
+
+        self.assertEqual(result.failures, ())
 
     def datetime_extract(self, operation, function_name):
         result = self.compile_operation(
@@ -17765,7 +17791,7 @@ class TestTransformationHandlers(unittest.TestCase):
 
     def test_datetime_subtract_days(self):
         self.datetime_shift(
-            "datetime.subtract_days", "date_sub"
+            "datetime.subtract_days", "date_add"
         )
 
     def test_datetime_difference(self):
@@ -17824,15 +17850,18 @@ class TestTransformationHandlers(unittest.TestCase):
 
     def test_numeric_add(self):
         result = self.numeric_binary("numeric.add")
-        self.assert_operator(result, ir.BinaryOperator.ADD)
+        self.assert_function(result, "try_add")
+        self.assert_record_failure(result)
 
     def test_numeric_subtract(self):
         result = self.numeric_binary("numeric.subtract")
-        self.assert_operator(result, ir.BinaryOperator.SUBTRACT)
+        self.assert_function(result, "try_subtract")
+        self.assert_record_failure(result)
 
     def test_numeric_multiply(self):
         result = self.numeric_binary("numeric.multiply")
-        self.assert_operator(result, ir.BinaryOperator.MULTIPLY)
+        self.assert_function(result, "try_multiply")
+        self.assert_record_failure(result)
 
     def test_numeric_divide(self):
         result = self.numeric_binary(
@@ -17843,6 +17872,8 @@ class TestTransformationHandlers(unittest.TestCase):
 
         self.assert_function(result, "try_divide")
         self.assertTrue(result.data_type.nullable)
+
+        self.assertEqual(result.failures, ())
 
     def test_numeric_modulo(self):
         result = self.numeric_binary("numeric.modulo")
@@ -18334,15 +18365,14 @@ class TestTransformationHandlers(unittest.TestCase):
 
         self.assert_function(result, "from_json")
 
-        self.assertIsInstance(
-            result.expression.arguments[1],
-            ir.SchemaArgument,
-        )
-
-        self.assertEqual(
-            result.expression.arguments[2].value["mode"],
-            "FAILFAST",
-        )
+        self.assert_kind(result, ir.ConditionalExpression)
+        parses = [e for e in ir.walk_expression(result.expression)
+                  if isinstance(e, ir.FunctionExpression) and e.function == "from_json"]
+        self.assertTrue(parses)
+        for parse in parses:
+            self.assertIsInstance(parse.arguments[1], ir.SchemaArgument)
+            self.assertEqual(parse.arguments[2].value["mode"], "PERMISSIVE")
+        self.assert_record_failure(result)
 
     def test_structural_parse_json_return_null(self):
         result = self.compile_operation(
@@ -18367,6 +18397,8 @@ class TestTransformationHandlers(unittest.TestCase):
         self.assert_kind(result, ir.ConditionalExpression)
         self.assert_kind(result, ir.FieldExpression)
         self.assertTrue(result.data_type.nullable)
+
+        self.assertEqual(result.failures, ())
 
     def test_structural_serialize_json(self):
         result = self.compile_operation(
@@ -18478,7 +18510,7 @@ class TestTransformationHandlers(unittest.TestCase):
 
         self.assert_function(result, "isnan")
         self.assert_kind(result, ir.ConditionalExpression)
-        self.assert_kind(result, ir.FailureExpression)
+        self.assert_record_failure(result)
 
     def test_array_negative_index_expression(self):
         result = self.compile_operation(
@@ -18653,9 +18685,10 @@ class TestTransformationHandlers(unittest.TestCase):
 
         result = self.dispatcher.dispatch(context)
 
-        self.assertIsInstance(
-            result.expression, ir.MapExpression
-        )
+        self.assert_kind(result, ir.MapExpression)
+        self.assert_kind(result, ir.ConditionalExpression)
+        self.assert_record_failure(result)
+        self.assertIn("NON_NULL_UNIQUE_MAP_KEYS", {f.code for f in result.failures})
 
     def test_null_policy_skip_concat(self):
         result = self.compile_operation(
@@ -20904,6 +20937,7 @@ class TestExpressionCompiler(unittest.TestCase):
 
             return HandlerResult(
                 expression=compiled.expression,
+                failures=compiled.failures,
                 runtime_checks=(
                     compiled.handler_runtime_checks
                 ),
