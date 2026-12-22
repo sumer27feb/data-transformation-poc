@@ -27,6 +27,10 @@ from app.compiler.expressions import (
     freeze_value,
     same_type_shape,
     validate_expression_type,
+    FailurePredicate,
+    FailureStage,
+    SafeExpressionResult,
+    failure_predicate,
 )
 
 
@@ -1462,6 +1466,46 @@ class HandlerContext:
     # RESULT CONSTRUCTION
     # ==============================================
 
+    def record_failure(
+        self,
+        predicate: Expression,
+        *,
+        code: str,
+        message: str,
+    ) -> FailurePredicate:
+        """Create a rejection predicate owned by this transformation node."""
+        if not self.fails_on_error:
+            raise self.error(
+                "Rejection predicates require the fail error policy."
+            )
+        return failure_predicate(
+            predicate,
+            code=code,
+            message=message,
+            stage=FailureStage.TRANSFORMATION,
+            node_id=self.node_id,
+            operation=self.operation,
+            field_pointer=self.target,
+        )
+
+    def safe_result(
+        self,
+        value: Expression,
+        *,
+        failures: Sequence[FailurePredicate] = (),
+        runtime_checks: Sequence[RuntimeCheck] = (),
+    ) -> HandlerResult:
+        """Return a non-throwing IR value and its rejection conditions.
+
+        Native Spark operation safety must still be established by the handler.
+        """
+        safe = SafeExpressionResult(value=value, failures=tuple(failures))
+        return self.result(
+            safe.value,
+            runtime_checks=runtime_checks,
+            failures=safe.failures,
+        )
+
     def result(
         self,
         expression: Expression,
@@ -1469,6 +1513,7 @@ class HandlerContext:
         runtime_checks: Sequence[
             RuntimeCheck
         ] = (),
+        failures: Sequence[FailurePredicate] = (),
     ) -> HandlerResult:
         """
         Construct and validate the final
@@ -1482,6 +1527,7 @@ class HandlerContext:
                 runtime_checks=tuple(
                     runtime_checks
                 ),
+                failures=tuple(failures),
             )
 
         except CompilationError as error:
@@ -1529,6 +1575,8 @@ class HandlerResult:
         ...
     ] = ()
 
+    failures: tuple[FailurePredicate, ...] = ()
+
     def __post_init__(self) -> None:
 
         if not isinstance(
@@ -1541,6 +1589,15 @@ class HandlerResult:
                 "an Expression instance.",
                 stage=HANDLER_STAGE,
             )
+
+        if not isinstance(self.failures, (tuple, list)):
+            raise CompilationError(
+                "Handler failures must be a sequence.", stage=HANDLER_STAGE
+            )
+        failures = tuple(self.failures)
+        if failures:
+            SafeExpressionResult(value=self.expression, failures=failures)
+        object.__setattr__(self, "failures", failures)
 
         checks = tuple(
             self.runtime_checks
@@ -1611,6 +1668,10 @@ class HandlerResult:
         return self.expression.data_type
 
     @property
+    def failure_count(self) -> int:
+        return len(self.failures)
+
+    @property
     def runtime_check_count(self) -> int:
 
         return len(
@@ -1619,7 +1680,7 @@ class HandlerResult:
 
     def to_dict(self) -> dict[str, Any]:
 
-        return {
+        result = {
             "expression": (
                 self.expression.to_dict()
             ),
@@ -1646,6 +1707,9 @@ class HandlerResult:
                 for check in self.runtime_checks
             ],
         }
+        if self.failures:
+            result["failures"] = [item.to_dict() for item in self.failures]
+        return result
 
 
 # ==================================================
@@ -1727,6 +1791,16 @@ def validate_handler_result(
             f"output compatibility: {error}"
         ) from error
 
+    # A rejected row may carry a null placeholder. Accepted rows must
+    # still satisfy the original validated logical contract. Only top-level
+    # nullability may differ, and only with explicit rejection predicates.
+    if not compatible and result.failures and context.fails_on_error:
+        compatible = context.types.is_compatible(
+            actual_type.with_nullable(False),
+            expected_type,
+            check_nullability=True,
+        )
+
     if not compatible:
 
         raise context.error(
@@ -1738,6 +1812,16 @@ def validate_handler_result(
             f"received "
             f"{actual_type.describe()}."
         )
+
+    for item in result.failures:
+        if not context.fails_on_error:
+            raise context.error("Rejection predicates require the fail error policy.")
+        if item.stage != FailureStage.TRANSFORMATION:
+            raise context.error("Handler failures must belong to the transformation stage.")
+        if item.node_id != context.node_id or item.operation != context.operation:
+            raise context.error("Handler failure references an incorrect node or operation.")
+        if item.field_pointer != context.target:
+            raise context.error("Handler failure references an incorrect target field.")
 
     for check in result.runtime_checks:
 

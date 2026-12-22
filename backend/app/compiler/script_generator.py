@@ -28,6 +28,7 @@ from app.compiler.target_builder import (
 
 from app.compiler.expression_renderer import (
     ExpressionRenderer,
+    quote_identifier,
 )
 
 from app.compiler.runtime_validation_renderer import (
@@ -599,6 +600,8 @@ class ScriptGenerator:
             projection
         )
 
+        validation.validate_segregation_ready(projection.compiled_plan)
+
         source_schema = SourceSchemaBuilder(
             self.context
         ).build(projection)
@@ -622,6 +625,17 @@ class ScriptGenerator:
             allow_nan=False,
             separators=(",", ":"),
         )
+
+        occupied = {f["name"] for f in source_schema["fields"]}
+        occupied.update(f.name for f in projection.root.fields)
+        occupied.update(node_columns.values())
+        self.internal_columns = {}
+        for key in ("raw", "file", "parsed", "errors"):
+            name = "__mapping_" + key
+            while name in occupied:
+                name += "_"
+            occupied.add(name)
+            self.internal_columns[key] = name
 
         sections = [
 
@@ -816,6 +830,11 @@ class ScriptGenerator:
 
             "",
 
+            f"RAW_COLUMN = {self.internal_columns['raw']!r}",
+            f"FILE_COLUMN = {self.internal_columns['file']!r}",
+            f"PARSED_COLUMN = {self.internal_columns['parsed']!r}",
+            f"ERROR_COLUMN = {self.internal_columns['errors']!r}",
+            "ERROR_TYPE = 'array<struct<code:string,message:string,stage:string,node_id:string,operation:string,field_pointer:string>>'",
             "REQUIRED_SPARK_SETTINGS = {",
         ]
 
@@ -909,63 +928,50 @@ def create_spark_session() -> SparkSession:
 
     def _render_source_reader(self) -> str:
 
-        return '''# ==================================================
-# SOURCE JSON READER
-# ==================================================
+        return '''# SOURCE NDJSON READER
+
+def empty_errors():
+    return F.array().cast(ERROR_TYPE)
+
+
+def source_error(code, message):
+    return F.array(F.struct(
+        F.lit(code).alias("code"),
+        F.lit(message).alias("message"),
+        F.lit("SOURCE").alias("stage"),
+        F.lit(None).cast("string").alias("node_id"),
+        F.lit(None).cast("string").alias("operation"),
+        F.lit(None).cast("string").alias("field_pointer"),
+    ))
 
 
 def get_source_schema() -> StructType:
+    return StructType.fromJson(json.loads(SOURCE_SCHEMA_JSON))
 
-    return StructType.fromJson(
-        json.loads(
-            SOURCE_SCHEMA_JSON
-        )
+
+def read_source(spark, input_path, *, multiline=False):
+    if multiline:
+        raise ValueError("Record segregation supports NDJSON only.")
+    schema = get_source_schema()
+    schema.add(CORRUPT_RECORD_COLUMN, "string", True)
+    df = spark.read.text(input_path).select(
+        F.col("value").alias(RAW_COLUMN),
+        F.input_file_name().alias(FILE_COLUMN),
     )
-
-
-def read_source(
-    spark: SparkSession,
-    input_path: str,
-    *,
-    multiline: bool = False,
-) -> DataFrame:
-
-    return (
-        spark.read
-
-        .schema(
-            get_source_schema()
-        )
-
-        .option(
-            "mode",
-            "FAILFAST",
-        )
-
-        .option(
-            "multiLine",
-            str(multiline).lower(),
-        )
-
-        .option(
-            "allowNonNumericNumbers",
-            "false",
-        )
-
-        .option(
-            "allowSingleQuotes",
-            "false",
-        )
-
-        .option(
-            "columnNameOfCorruptRecord",
-            CORRUPT_RECORD_COLUMN,
-        )
-
-        .json(
-            input_path
-        )
-    )'''
+    df = df.withColumn(PARSED_COLUMN, F.from_json(F.col(RAW_COLUMN), schema, {
+        "mode": "PERMISSIVE",
+        "columnNameOfCorruptRecord": CORRUPT_RECORD_COLUMN,
+        "allowNonNumericNumbers": "false",
+        "allowSingleQuotes": "false",
+    }))
+    parsed = F.col(PARSED_COLUMN)
+    invalid = (parsed.isNull() | parsed.getField(CORRUPT_RECORD_COLUMN).isNotNull()
+               | ~F.trim(F.col(RAW_COLUMN)).startswith("{"))
+    df = df.withColumn(ERROR_COLUMN, F.when(invalid,
+        source_error("INVALID_SOURCE_JSON", "Invalid JSON object or incompatible parsed value")
+    ).otherwise(empty_errors()))
+    return df.select(F.col(RAW_COLUMN), F.col(FILE_COLUMN), F.col(ERROR_COLUMN),
+        *[parsed.getField(f.name).alias(f.name) for f in get_source_schema().fields])'''
 
     # ==============================================
     # TRANSFORMATION RENDERING
@@ -1019,9 +1025,15 @@ def read_source(
                 node.node_id
             ]
 
-            expression = renderer.render(
-                node.expression
-            )
+            from app.compiler import expressions as ir
+            if any(isinstance(item, ir.FailureExpression)
+                   for item in ir.walk_expression(node.expression, unique=True)):
+                raise script_error("Legacy throwing handler must be converted before segregation.", node_id=node.node_id)
+            expression = renderer.render(node.expression)
+            if node.failures:
+                details = ", ".join(renderer.render_failure_detail(f) for f in node.failures)
+                lines.append(f"    df = df.withColumn(ERROR_COLUMN, F.when(F.size(F.col(ERROR_COLUMN)) == 0, F.filter(F.array({details}), lambda e: e.isNotNull())).otherwise(F.col(ERROR_COLUMN)))")
+            expression = f"F.when(F.size(F.col(ERROR_COLUMN)) == 0, {expression})"
 
             lines.extend([
                 "",
@@ -1089,6 +1101,7 @@ def read_source(
             "",
 
             "    target_df = transformed_df.select(",
+            "        F.col(RAW_COLUMN), F.col(FILE_COLUMN), F.col(ERROR_COLUMN),",
         ]
 
         for expression in expressions:
@@ -1102,29 +1115,13 @@ def read_source(
 
             "",
 
-            "    # Enforce target runtime constraints.",
+            "    # Collect target runtime constraint failures.",
         ])
 
-        enforcement = (
-            validation.render_enforcement(
-                dataframe_name="target_df"
-            )
+        details = validation.render_failure_details_expression(
+            node_operations={n.node_id: n.operation for n in projection.compiled_plan.nodes}
         )
-
-        if enforcement:
-
-            for line in enforcement.splitlines():
-
-                lines.append(
-                    f"    {line}"
-                )
-
-        else:
-
-            lines.append(
-                "    # No explicit validation required."
-            )
-
+        lines.append(f"    target_df = target_df.withColumn(ERROR_COLUMN, F.when(F.size(F.col(ERROR_COLUMN)) == 0, {details}).otherwise(F.col(ERROR_COLUMN)))")
         lines.extend([
             "",
 
@@ -1162,13 +1159,10 @@ def transform(
 
     validate_spark_settings(spark)
 
-    transformed_df = execute_nodes(
-        source_df
-    )
-
-    return construct_target(
-        transformed_df
-    )'''
+    for name in (RAW_COLUMN, FILE_COLUMN, ERROR_COLUMN):
+        if name not in source_df.columns:
+            raise ValueError("transform requires the output of read_source")
+    return construct_target(execute_nodes(source_df))'''
 
     # ==============================================
     # TARGET WRITER
@@ -1224,67 +1218,41 @@ def write_target(
 
     def _render_job_runner(self) -> str:
 
-        return '''# ==================================================
-# TRANSFORMATION JOB
-# ==================================================
+        return '''# TRANSFORMATION JOB
 
-
-def run(
-    spark: SparkSession,
-    input_path: str,
-    output_path: str,
-    *,
-    multiline: bool = False,
-) -> None:
-
+def run(spark, input_path, output_path, *, multiline=False):
     validate_spark_version(spark)
-
     validate_spark_settings(spark)
-
-    # Stage 1: Read the source JSON.
-
-    source_df = read_source(
-        spark,
-        input_path,
-        multiline=multiline,
-    )
-
-    # Stage 2: Execute transformation nodes.
-
-    transformed_df = execute_nodes(
-        source_df
-    ).persist()
-
+    if multiline:
+        raise ValueError("Record segregation supports NDJSON only.")
+    root = output_path.rstrip("/")
+    if not root:
+        raise ValueError("Output directory is required")
+    path = spark._jvm.org.apache.hadoop.fs.Path(root)
+    fs = path.getFileSystem(spark._jsc.hadoopConfiguration())
+    if fs.exists(path):
+        raise FileExistsError(root)
+    classified = transform(read_source(spark, input_path)).persist()
     try:
-
-        # Materialize the intermediate DataFrame.
-        #
-        # This helps prevent unused intermediate
-        # expressions from being pruned before
-        # their runtime behavior is evaluated.
-
-        transformed_df.count()
-
-        # Stage 3: Construct the target JSON
-        # and apply explicit validation.
-
-        target_df = construct_target(
-            transformed_df
-        )
-
-        # Stage 4: Write the validated result.
-        #
-        # The write action evaluates the target
-        # validation expressions.
-
-        write_target(
-            target_df,
-            output_path,
-        )
-
+        total = classified.count()
+        accepted = classified.filter(F.size(F.col(ERROR_COLUMN)) == 0)
+        rejected = classified.filter(F.size(F.col(ERROR_COLUMN)) > 0)
+        accepted_count = accepted.count()
+        rejected_count = rejected.count()
+        if total != accepted_count + rejected_count:
+            raise RuntimeError("Record count reconciliation failed")
+        write_target(accepted.drop(RAW_COLUMN, FILE_COLUMN, ERROR_COLUMN), root + "/accepted")
+        write_target(rejected.select(
+            F.col(FILE_COLUMN).alias("source_file"),
+            F.col(RAW_COLUMN).alias("raw_record"),
+            F.col(ERROR_COLUMN).getItem(0).getField("stage").alias("failure_stage"),
+            F.col(ERROR_COLUMN).alias("errors"),
+        ), root + "/rejected")
+        summary = spark.createDataFrame([(total, accepted_count, rejected_count)],
+            "input_count long, accepted_count long, rejected_count long")
+        write_target(summary, root + "/summary")
     finally:
-
-        transformed_df.unpersist()'''
+        classified.unpersist()'''
 
     # ==============================================
     # COMMAND-LINE ENTRY POINT
@@ -1322,7 +1290,7 @@ def parse_arguments():
     parser.add_argument(
         "--multiline",
         action="store_true",
-        help="Read multiline JSON instead of NDJSON.",
+        help="Unsupported in record segregation mode.",
     )
 
     return parser.parse_args()

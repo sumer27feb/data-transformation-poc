@@ -476,6 +476,67 @@ class ExpressionRenderer:
         # repr produces a safe Python string literal.
         return f"F.expr({sql!r})"
 
+    def render_failure_predicate_sql(
+        self,
+        failure: ir.FailurePredicate,
+    ) -> str:
+        """Render a rejection condition as a non-null Boolean.
+
+        TRUE means reject. SQL UNKNOWN does not establish a failure;
+        handlers must explicitly test missing values when required.
+        """
+        if not isinstance(failure, ir.FailurePredicate):
+            raise renderer_error("Expected a FailurePredicate.")
+
+        predicate = self.render_sql(failure.predicate)
+        return f"COALESCE(({predicate}), FALSE)"
+
+    def render_failure_predicate(
+        self,
+        failure: ir.FailurePredicate,
+    ) -> str:
+        sql = self.render_failure_predicate_sql(failure)
+        return f"F.expr({sql!r})"
+
+    def render_failure_detail_sql(
+        self,
+        failure: ir.FailurePredicate,
+    ) -> str:
+        """Return a structured error when the predicate is true, else NULL."""
+        predicate = self.render_failure_predicate_sql(failure)
+        metadata = (
+            ("code", failure.code),
+            ("message", failure.message),
+            ("stage", failure.stage.value),
+            ("node_id", failure.node_id),
+            ("operation", failure.operation),
+            ("field_pointer", failure.field_pointer),
+        )
+        arguments = []
+        for name, value in metadata:
+            arguments.append(sql_string(name))
+            arguments.append(
+                "CAST(NULL AS STRING)" if value is None else sql_string(value)
+            )
+        detail = "named_struct(" + ", ".join(arguments) + ")"
+        return f"(CASE WHEN {predicate} THEN {detail} ELSE NULL END)"
+
+    def render_failure_detail(self, failure: ir.FailurePredicate) -> str:
+        sql = self.render_failure_detail_sql(failure)
+        return f"F.expr({sql!r})"
+
+    def render_safe_result(
+        self,
+        result: ir.SafeExpressionResult,
+    ) -> tuple[str, tuple[str, ...]]:
+        """Render the value and error columns separately, without executing them."""
+        if not isinstance(result, ir.SafeExpressionResult):
+            raise renderer_error("Expected a SafeExpressionResult.")
+        return (
+            self.render(result.value),
+            tuple(self.render_failure_detail(f) for f in result.failures),
+        )
+
     def render_many(
         self,
         expressions: tuple[ir.Expression, ...],
@@ -646,6 +707,13 @@ class ExpressionRenderer:
             raise renderer_error(
                 "Unsupported Spark SQL function: "
                 f"{expression.function}."
+            )
+
+        # Spark 3.5 does not provide try_mod. Use a guarded modulo
+        # expression in the handler instead of emitting unsupported SQL.
+        if expression.function == "try_mod":
+            raise renderer_error(
+                "try_mod is not supported by the Spark 3.5 baseline."
             )
 
         arguments = ", ".join(

@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -848,6 +847,31 @@ class RenderedValidationCheck:
 
         return f"F.expr({sql!r})"
 
+    def render_failure_detail_sql(self, *, operation: str | None = None) -> str:
+        """Return the shared rejection error struct, or NULL for a valid row."""
+        metadata = (
+            ("code", self.kind.upper()),
+            ("message", self.message),
+            ("stage", "TARGET"),
+            ("node_id", self.node_id),
+            ("operation", operation),
+            ("field_pointer", self.field_pointer),
+        )
+        arguments = []
+        for name, value in metadata:
+            arguments.append(sql_string(name))
+            arguments.append(
+                "CAST(NULL AS STRING)" if value is None else sql_string(value)
+            )
+        detail = "named_struct(" + ", ".join(arguments) + ")"
+        return (
+            f"(CASE WHEN coalesce(({self.predicate_sql}), FALSE) "
+            f"THEN {detail} ELSE NULL END)"
+        )
+
+    def render_failure_detail(self, *, operation: str | None = None) -> str:
+        return f"F.expr({self.render_failure_detail_sql(operation=operation)!r})"
+
     def render_assertion_sql(self) -> str:
         """
         Generate a Boolean SQL expression that
@@ -1173,6 +1197,57 @@ class RenderedValidationPlan:
         )
 
         return f"F.expr({sql!r})"
+
+    def render_validity_sql(self) -> str:
+        """Non-throwing Boolean: TRUE only when no explicit check fails."""
+        return f"NOT coalesce(({self.render_invalidity_sql()}), FALSE)"
+
+    def render_validity_expression(self) -> str:
+        return f"F.expr({self.render_validity_sql()!r})"
+
+    def render_failure_details_sql(
+        self, *, node_operations: Mapping[str, str] | None = None,
+    ) -> str:
+        """Collect all target failures into a non-null array of error structs.
+
+        Evaluate against the projected target columns, not the raw source.
+        Native transformation obligations must be handled before projection.
+        """
+        operations = node_operations if node_operations is not None else {}
+        if not self.checks:
+            return (
+                "CAST(array() AS ARRAY<STRUCT<code:STRING,message:STRING,"
+                "stage:STRING,node_id:STRING,operation:STRING,field_pointer:STRING>>)"
+            )
+        details = ", ".join(
+            check.render_failure_detail_sql(operation=operations.get(check.node_id))
+            for check in self.checks
+        )
+        return f"filter(array({details}), __validation_error -> __validation_error IS NOT NULL)"
+
+    def render_failure_details_expression(
+        self, *, node_operations: Mapping[str, str] | None = None,
+    ) -> str:
+        sql = self.render_failure_details_sql(node_operations=node_operations)
+        return f"F.expr({sql!r})"
+
+    def validate_segregation_ready(self, compiled_plan) -> None:
+        """Reject generation when a native map obligation lacks a failure guard.
+
+        Presence of a predicate is necessary, not proof of safe map evaluation.
+        The structural handler must also guard map construction itself.
+        """
+        for obligation in self.native_obligations:
+            node = compiled_plan.get_node(obligation.node_id)
+            if not any(
+                failure.code == "NON_NULL_UNIQUE_MAP_KEYS"
+                for failure in node.failures
+            ):
+                raise validation_error(
+                    "Record segregation requires a guarded map construction "
+                    "and NON_NULL_UNIQUE_MAP_KEYS failure predicate.",
+                    node_id=obligation.node_id,
+                )
 
     def render_assertion_sql(self) -> str:
         """
@@ -1710,6 +1785,24 @@ class RuntimeValidationRenderer:
             )
 
         if obligation.kind == "finite_json_numbers":
+
+            if item.declared_type.name in {"object", "array", "map"}:
+                predicate = RecursiveTypeValidator().render(
+                    value=value,
+                    data_type=item.declared_type,
+                    actual_type=item.expression_type,
+                    include_container_nullability=False,
+                )
+                if predicate == "FALSE":
+                    return None
+                return RenderedValidationCheck(
+                    kind="target_recursive_type",
+                    field_pointer=pointer,
+                    predicate_sql=predicate,
+                    message=("Target validation failed: "
+                             f"field '{pointer}' contains an invalid nested value."),
+                    node_id=node_id,
+                )
 
             if item.declared_type.name not in {
                 "float",

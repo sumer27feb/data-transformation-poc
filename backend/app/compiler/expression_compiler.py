@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -167,6 +166,8 @@ class CompiledNode:
 
     handler_runtime_checks: tuple[RuntimeCheck, ...] = ()
 
+    failures: tuple[ir.FailurePredicate, ...] = ()
+
     def __post_init__(self) -> None:
         if not isinstance(
             self.validated_node,
@@ -195,9 +196,24 @@ class CompiledNode:
                 node=self.validated_node,
             )
 
+        if not isinstance(self.failures, (tuple, list)):
+            raise compiler_error("Failures must be a sequence.", node=self.validated_node)
+        failures = tuple(self.failures)
+        if failures:
+            ir.SafeExpressionResult(value=self.expression, failures=failures)
+        for failure in failures:
+            if (self.validated_node.error_policy != "fail"
+                or failure.stage != ir.FailureStage.TRANSFORMATION
+                or failure.node_id != self.node_id
+                or failure.operation != self.operation
+                or failure.field_pointer != self.target):
+                raise compiler_error("Invalid record failure ownership or policy.", node=self.validated_node)
+        object.__setattr__(self, "failures", failures)
+
         if (
             self.expression.data_type.nullable
             and not self.validated_node.output_type.nullable
+            and not self.failures
         ):
             raise compiler_error(
                 "Compiled expression introduces "
@@ -309,11 +325,11 @@ class CompiledNode:
 
     @property
     def source_paths(self) -> tuple[tuple[str, ...], ...]:
-        return ir.get_source_paths(self.expression)
+        return tuple(dict.fromkeys(ir.get_source_paths(self.expression) + tuple(path for f in self.failures for path in f.source_paths)))
 
     @property
     def node_references(self) -> tuple[str, ...]:
-        return ir.get_node_references(self.expression)
+        return tuple(dict.fromkeys(ir.get_node_references(self.expression) + tuple(ref for f in self.failures for ref in f.node_references)))
 
     @property
     def semantic_runtime_checks(
@@ -384,6 +400,7 @@ class CompiledNode:
                 serialize_runtime_check(check)
                 for check in self.semantic_runtime_checks
             ],
+            **({"failures": [f.to_dict() for f in self.failures]} if self.failures else {}),
             "handler_runtime_checks": [
                 serialize_runtime_check(check)
                 for check in self.handler_runtime_checks
@@ -476,9 +493,10 @@ class CompiledExpressionPlan:
                         node=expected,
                     )
 
-            for expression in ir.walk_expression(
-                compiled.expression,
-                unique=True,
+            for expression in (
+                item
+                for root in (compiled.expression, *(f.predicate for f in compiled.failures))
+                for item in ir.walk_expression(root, unique=True)
             ):
                 if not isinstance(
                     expression,
@@ -709,6 +727,17 @@ class CompiledExpressionPlan:
             if node.is_shared
         )
 
+    @property
+    def failures(self) -> tuple[ir.FailurePredicate, ...]:
+        return tuple(f for node in self.nodes for f in node.failures)
+
+    @property
+    def failure_count(self) -> int:
+        return len(self.failures)
+
+    def get_failures(self, node_id: str | None = None) -> tuple[ir.FailurePredicate, ...]:
+        return self.failures if node_id is None else self.get_node(node_id).failures
+
     def get_runtime_checks(
         self,
         node_id: str | None = None,
@@ -757,6 +786,7 @@ class CompiledExpressionPlan:
                 for pointer, data_type
                 in self.target_types.items()
             },
+            **({"failure_count": self.failure_count, "failures": [f.to_dict() for f in self.failures]} if self.failures else {}),
             "nodes": [
                 node.to_dict()
                 for node in self.nodes
@@ -1005,6 +1035,11 @@ class ExpressionCompiler:
                 compiled_index,
             )
 
+            for failure in result.failures:
+                self._validate_expression_references(
+                    node, failure.predicate, compiled_index
+                )
+
             return self._build_compiled_node(
                 node,
                 result,
@@ -1207,7 +1242,9 @@ class ExpressionCompiler:
             )
 
         if not self.types.is_compatible(
-            referenced_node.expression_type,
+            (referenced_node.expression_type.with_nullable(False)
+             if referenced_node.failures and not binding.data_type.nullable
+             else referenced_node.expression_type),
             binding.data_type,
             check_nullability=True,
         ):
@@ -1345,7 +1382,9 @@ class ExpressionCompiler:
             )
 
         if not self.types.is_compatible(
-            result.data_type,
+            (result.data_type.with_nullable(False)
+             if result.failures and node.error_policy == "fail" and not node.output_type.nullable
+             else result.data_type),
             node.output_type,
             check_nullability=True,
         ):
@@ -1359,6 +1398,7 @@ class ExpressionCompiler:
             validated_node=node,
             expression=result.expression,
             handler_runtime_checks=result.runtime_checks,
+            failures=result.failures,
         )
 
 

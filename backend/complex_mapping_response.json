@@ -1,0 +1,1159 @@
+{
+  "name": "Complex Healthcare Mapping - Compiler Test",
+  "description": "End-to-end compiler integration test covering nested targets, transformation chains, shared dependencies, numeric operations, arrays, structural transformations and temporal values.",
+  "source": {
+    "source_id": "5146e83b-145c-4792-9d77-84ee7bd7f158",
+    "version": 1
+  },
+  "target": {
+    "target_id": "c0691f71-2286-4640-86da-f6fbd52efca9",
+    "version": 1
+  },
+  "data_type_registry_version": "1.0.0",
+  "transformation_registry_version": "1.0.0",
+  "nodes": [
+    {
+      "id": "eaf0de18-845a-4668-8782-58550d7a4224",
+      "operation": "basic.constant",
+      "version": 1,
+      "bindings": {},
+      "parameters": {
+        "value": "Patient",
+        "value_type": {
+          "type": "string"
+        }
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/resourceType"
+    },
+    {
+      "id": "d6fa5d36-b9a8-4ab3-a10e-563ad25b365a",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/patient_id",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "31e2de1d-b417-41a5-ad88-c1ba4ab8928e",
+      "operation": "string.upper",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "d6fa5d36-b9a8-4ab3-a10e-563ad25b365a",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/id"
+    },
+    {
+      "id": "19917f63-0e00-4640-9779-6a9bbab54741",
+      "operation": "string.upper",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/status_code",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "6664d70d-ea02-4580-96b6-87174daf6ffd",
+      "operation": "logical.eq",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "19917f63-0e00-4640-9779-6a9bbab54741",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": "ACTIVE",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/active"
+    },
+    {
+      "id": "443bdb7c-6dfe-41f7-b67d-79a491743c82",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/identity/properties/first_name",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "16004722-d1cf-4b99-96a9-c922564dc150",
+      "operation": "string.title",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "443bdb7c-6dfe-41f7-b67d-79a491743c82",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "80fc6e77-76b5-40c9-a10d-c8bb982f1e9c",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/identity/properties/middle_name",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "9daf2439-e201-46e0-a405-0bd53f5c145d",
+      "operation": "string.title",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "80fc6e77-76b5-40c9-a10d-c8bb982f1e9c",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "f882c942-1088-4fcf-89c9-88e1172c59f3",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/identity/properties/last_name",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "34e6b8bb-2c36-4a86-a091-ad34141e46b0",
+      "operation": "string.title",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "f882c942-1088-4fcf-89c9-88e1172c59f3",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/name/properties/family"
+    },
+    {
+      "id": "cc2dc6ab-5cb2-4021-b58f-7ea8349859ca",
+      "operation": "string.concat",
+      "version": 1,
+      "bindings": {
+        "values": [
+          {
+            "kind": "node",
+            "ref": "16004722-d1cf-4b99-96a9-c922564dc150",
+            "metadata": {}
+          },
+          {
+            "kind": "node",
+            "ref": "9daf2439-e201-46e0-a405-0bd53f5c145d",
+            "metadata": {}
+          },
+          {
+            "kind": "node",
+            "ref": "34e6b8bb-2c36-4a86-a091-ad34141e46b0",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "delimiter": " "
+      },
+      "null_policy": "skip",
+      "error_policy": "fail",
+      "target": "#/properties/name/properties/fullName"
+    },
+    {
+      "id": "583a71c1-028a-4358-873f-17411c5fbe1b",
+      "operation": "array.construct",
+      "version": 1,
+      "bindings": {
+        "values": [
+          {
+            "kind": "node",
+            "ref": "16004722-d1cf-4b99-96a9-c922564dc150",
+            "metadata": {}
+          },
+          {
+            "kind": "node",
+            "ref": "9daf2439-e201-46e0-a405-0bd53f5c145d",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "a32f09fa-081d-44e6-88f1-22ece376bd03",
+      "operation": "array.distinct",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "583a71c1-028a-4358-873f-17411c5fbe1b",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/name/properties/given"
+    },
+    {
+      "id": "dc7f92d8-5314-4a9a-9c2c-0b24507c6054",
+      "operation": "datetime.parse_date",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/identity/properties/dob",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "format": "dd/MM/yyyy"
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/birthDate"
+    },
+    {
+      "id": "1bf97776-ddae-4e43-b654-64a4994cad69",
+      "operation": "string.upper",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/identity/properties/gender_code",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "2903b7c3-73e5-409f-9309-365ee9c99e43",
+      "operation": "logical.value_map",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "1bf97776-ddae-4e43-b654-64a4994cad69",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "entries": [
+          {
+            "key": "M",
+            "value": "male"
+          },
+          {
+            "key": "F",
+            "value": "female"
+          },
+          {
+            "key": "O",
+            "value": "other"
+          }
+        ],
+        "output_type": {
+          "type": "string"
+        },
+        "fallback": "unknown"
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/gender"
+    },
+    {
+      "id": "0055cfbd-b684-45e9-aad3-e6ecf8418764",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/contact/properties/email",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "e48cabd5-86ac-4804-a394-35596918cef3",
+      "operation": "string.lower",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "0055cfbd-b684-45e9-aad3-e6ecf8418764",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/telecom/properties/email"
+    },
+    {
+      "id": "304e73ac-4170-4630-a58d-6337957bf967",
+      "operation": "string.regex_replace",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/contact/properties/phone",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "pattern": "[^0-9]",
+        "replacement": ""
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "af81ada1-f7a8-4225-be59-785803cdde38",
+      "operation": "logical.eq",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "304e73ac-4170-4630-a58d-6337957bf967",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": "",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "8d80ff59-fdf3-4d54-8b6a-4c01b70c4070",
+      "operation": "logical.if_else",
+      "version": 1,
+      "bindings": {
+        "condition": [
+          {
+            "kind": "node",
+            "ref": "af81ada1-f7a8-4225-be59-785803cdde38",
+            "metadata": {}
+          }
+        ],
+        "true_value": [
+          {
+            "kind": "literal",
+            "value": null,
+            "metadata": {}
+          }
+        ],
+        "false_value": [
+          {
+            "kind": "node",
+            "ref": "304e73ac-4170-4630-a58d-6337957bf967",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/telecom/properties/phone"
+    },
+    {
+      "id": "7c439d01-165b-48b3-b3ee-2b4934bcffc4",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/address/properties/city",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "4e3147c6-9701-4a77-86b4-b8a6d4dee4e3",
+      "operation": "string.title",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "7c439d01-165b-48b3-b3ee-2b4934bcffc4",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/address/properties/city"
+    },
+    {
+      "id": "9688608e-246b-4913-bf70-96d4b95ed8a0",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/address/properties/state",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "c5b0d5af-6e3e-49a1-bab7-56adc585341b",
+      "operation": "string.upper",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "9688608e-246b-4913-bf70-96d4b95ed8a0",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/address/properties/state"
+    },
+    {
+      "id": "d3edaca7-a234-4e79-93c2-cbf127493856",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/address/properties/postal_code",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "6c696255-d415-4740-8a40-1ae6dccba589",
+      "operation": "string.lpad",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "d3edaca7-a234-4e79-93c2-cbf127493856",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "length": 6,
+        "pad": "0"
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/address/properties/postalCode"
+    },
+    {
+      "id": "2c9ab3fe-eb51-4181-9dc3-6383b9540b2a",
+      "operation": "numeric.divide",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "source",
+            "ref": "#/properties/clinical/properties/height_cm",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": 100.0,
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "return_null",
+      "target": null
+    },
+    {
+      "id": "961f56b4-5590-4061-97c0-e09d46158cd8",
+      "operation": "numeric.power",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "2c9ab3fe-eb51-4181-9dc3-6383b9540b2a",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": 2.0,
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "be209176-a38b-43b1-80e7-1ce832ed2a40",
+      "operation": "numeric.divide",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "source",
+            "ref": "#/properties/clinical/properties/weight_kg",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "node",
+            "ref": "961f56b4-5590-4061-97c0-e09d46158cd8",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "return_null",
+      "target": null
+    },
+    {
+      "id": "737f6f5c-c307-4e19-b548-b5c7c8a58147",
+      "operation": "numeric.round",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "be209176-a38b-43b1-80e7-1ce832ed2a40",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "scale": 2
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/clinical/properties/bmi"
+    },
+    {
+      "id": "a05dde2c-e05d-4bcb-bfa1-f81a596fe334",
+      "operation": "logical.is_null",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "737f6f5c-c307-4e19-b548-b5c7c8a58147",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "05cc9baf-edd2-4328-9cd0-26078878d7ff",
+      "operation": "logical.lt",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "737f6f5c-c307-4e19-b548-b5c7c8a58147",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": 18.5,
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "bb5180df-6df8-4e7b-8724-022c2d910f8e",
+      "operation": "logical.lt",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "737f6f5c-c307-4e19-b548-b5c7c8a58147",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": 25.0,
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "d9d27d9b-b0b1-46d5-b188-4a500d700a6a",
+      "operation": "logical.lt",
+      "version": 1,
+      "bindings": {
+        "left": [
+          {
+            "kind": "node",
+            "ref": "737f6f5c-c307-4e19-b548-b5c7c8a58147",
+            "metadata": {}
+          }
+        ],
+        "right": [
+          {
+            "kind": "literal",
+            "value": 30.0,
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "01fa4e8c-1c69-4e16-a074-5ca1c9ae75a2",
+      "operation": "logical.if_else",
+      "version": 1,
+      "bindings": {
+        "condition": [
+          {
+            "kind": "node",
+            "ref": "d9d27d9b-b0b1-46d5-b188-4a500d700a6a",
+            "metadata": {}
+          }
+        ],
+        "true_value": [
+          {
+            "kind": "literal",
+            "value": "overweight",
+            "metadata": {}
+          }
+        ],
+        "false_value": [
+          {
+            "kind": "literal",
+            "value": "obese",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "a7b50342-c386-4f65-b087-a149f0a59dcd",
+      "operation": "logical.if_else",
+      "version": 1,
+      "bindings": {
+        "condition": [
+          {
+            "kind": "node",
+            "ref": "bb5180df-6df8-4e7b-8724-022c2d910f8e",
+            "metadata": {}
+          }
+        ],
+        "true_value": [
+          {
+            "kind": "literal",
+            "value": "normal",
+            "metadata": {}
+          }
+        ],
+        "false_value": [
+          {
+            "kind": "node",
+            "ref": "01fa4e8c-1c69-4e16-a074-5ca1c9ae75a2",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "5731b627-854d-4c40-8873-4ded9f4d69ff",
+      "operation": "logical.if_else",
+      "version": 1,
+      "bindings": {
+        "condition": [
+          {
+            "kind": "node",
+            "ref": "05cc9baf-edd2-4328-9cd0-26078878d7ff",
+            "metadata": {}
+          }
+        ],
+        "true_value": [
+          {
+            "kind": "literal",
+            "value": "underweight",
+            "metadata": {}
+          }
+        ],
+        "false_value": [
+          {
+            "kind": "node",
+            "ref": "a7b50342-c386-4f65-b087-a149f0a59dcd",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "b5bb6891-ed0e-4ad8-8d86-586e7277d42b",
+      "operation": "logical.if_else",
+      "version": 1,
+      "bindings": {
+        "condition": [
+          {
+            "kind": "node",
+            "ref": "a05dde2c-e05d-4bcb-bfa1-f81a596fe334",
+            "metadata": {}
+          }
+        ],
+        "true_value": [
+          {
+            "kind": "literal",
+            "value": "unknown",
+            "metadata": {}
+          }
+        ],
+        "false_value": [
+          {
+            "kind": "node",
+            "ref": "5731b627-854d-4c40-8873-4ded9f4d69ff",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/clinical/properties/bmiCategory"
+    },
+    {
+      "id": "288c33bb-34d4-4d39-aa57-6eed95ebf4e8",
+      "operation": "array.distinct",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/clinical/properties/diagnoses",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "a6fca48b-aa0e-4614-a221-7920401b9cda",
+      "operation": "array.sort",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "288c33bb-34d4-4d39-aa57-6eed95ebf4e8",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/clinical/properties/diagnoses"
+    },
+    {
+      "id": "b034585d-bd04-4fcb-8f37-782eaf7e2b95",
+      "operation": "structural.object",
+      "version": 1,
+      "bindings": {
+        "fields": [
+          {
+            "kind": "literal",
+            "value": "patient",
+            "metadata": {
+              "field_name": "system"
+            }
+          },
+          {
+            "kind": "node",
+            "ref": "31e2de1d-b417-41a5-ad88-c1ba4ab8928e",
+            "metadata": {
+              "field_name": "value"
+            }
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "703f3d7a-f259-46ac-96e7-aaaa5e4783db",
+      "operation": "basic.default",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/insurance/properties/policy_number",
+            "metadata": {}
+          }
+        ],
+        "fallback": [
+          {
+            "kind": "literal",
+            "value": "UNAVAILABLE",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "first_non_null",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "284ba92d-12c9-46b1-8d2f-6d113c73c408",
+      "operation": "string.trim",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "703f3d7a-f259-46ac-96e7-aaaa5e4783db",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "df00aeef-e6e7-4d5b-ae2d-7bd29ea44673",
+      "operation": "structural.object",
+      "version": 1,
+      "bindings": {
+        "fields": [
+          {
+            "kind": "literal",
+            "value": "insurance",
+            "metadata": {
+              "field_name": "system"
+            }
+          },
+          {
+            "kind": "node",
+            "ref": "284ba92d-12c9-46b1-8d2f-6d113c73c408",
+            "metadata": {
+              "field_name": "value"
+            }
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "ee066d7f-2dc3-4097-b217-289290868b3d",
+      "operation": "array.construct",
+      "version": 1,
+      "bindings": {
+        "values": [
+          {
+            "kind": "node",
+            "ref": "b034585d-bd04-4fcb-8f37-782eaf7e2b95",
+            "metadata": {}
+          },
+          {
+            "kind": "node",
+            "ref": "df00aeef-e6e7-4d5b-ae2d-7bd29ea44673",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/identifiers"
+    },
+    {
+      "id": "688e0442-6df1-4a11-857f-7eb4b6aba4ef",
+      "operation": "array.merge",
+      "version": 1,
+      "bindings": {
+        "values": [
+          {
+            "kind": "source",
+            "ref": "#/properties/tags",
+            "metadata": {}
+          },
+          {
+            "kind": "literal",
+            "value": [
+              "healthcare",
+              "normalized"
+            ],
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "070083df-659e-44f5-b6eb-1ea9bae1d410",
+      "operation": "array.distinct",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "688e0442-6df1-4a11-857f-7eb4b6aba4ef",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": null
+    },
+    {
+      "id": "9c3cb5fe-5b45-4f64-8b79-70a648a70c86",
+      "operation": "array.sort",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "node",
+            "ref": "070083df-659e-44f5-b6eb-1ea9bae1d410",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/tags"
+    },
+    {
+      "id": "b8281a72-5f73-4b5c-a8b7-7f80dab194a1",
+      "operation": "datetime.parse_timestamp",
+      "version": 1,
+      "bindings": {
+        "value": [
+          {
+            "kind": "source",
+            "ref": "#/properties/registration_date",
+            "metadata": {}
+          }
+        ]
+      },
+      "parameters": {
+        "format": "yyyy-MM-dd HH:mm:ss"
+      },
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/meta/properties/registeredAt"
+    },
+    {
+      "id": "281f82a7-9b6b-43c6-86ef-e0f0e29ea94e",
+      "operation": "datetime.current_timestamp",
+      "version": 1,
+      "bindings": {},
+      "parameters": {},
+      "null_policy": "native",
+      "error_policy": "fail",
+      "target": "#/properties/meta/properties/transformedAt"
+    }
+  ],
+  "mapping_id": "376653d9-51f3-4c67-a920-d5825e56ceaa",
+  "version": 1,
+  "parent_version": null,
+  "change_note": "",
+  "created_at": "2026-12-22T16:49:39.588069Z",
+  "updated_at": "2026-12-22T16:49:39.588069Z"
+}

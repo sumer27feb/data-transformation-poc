@@ -135,6 +135,11 @@ ALLOWED_SPARK_FUNCTIONS = frozenset({
     # Numerical
 
     "try_divide",
+    "try_add",
+    "try_subtract",
+    "try_multiply",
+    "try_mod",
+    "try_element_at",
     "round",
     "abs",
     "ceil",
@@ -2807,3 +2812,151 @@ def failure(
         message=message,
         data_type=data_type,
     )
+
+
+# ==================================================
+# RECORD-LEVEL FAILURE REPRESENTATION
+# ==================================================
+
+
+class FailureStage(str, Enum):
+    SOURCE = "SOURCE"
+    TRANSFORMATION = "TRANSFORMATION"
+    TARGET = "TARGET"
+
+
+def _require_non_throwing_ir(expression: Expression) -> None:
+    """Reject explicit failure nodes; native operation safety is audited separately."""
+    require_expression(expression)
+    if any(isinstance(item, FailureExpression)
+           for item in walk_expression(expression, unique=True)):
+        raise expression_error("Safe expressions cannot contain FailureExpression.")
+
+
+@dataclass(frozen=True, kw_only=True)
+class FailurePredicate:
+    """TRUE rejects the record; FALSE or NULL does not indicate failure."""
+
+    code: str
+    message: str
+    predicate: Expression
+    stage: FailureStage = FailureStage.TRANSFORMATION
+    node_id: str | None = None
+    operation: str | None = None
+    field_pointer: str | None = None
+
+    def __post_init__(self) -> None:
+        require_non_empty_string(self.code, label="Failure code")
+        require_non_empty_string(self.message, label="Failure message")
+        require_expression(self.predicate, label="Failure predicate")
+        if self.predicate.data_type.name != "boolean":
+            raise expression_error("Failure predicate must have a boolean logical type.")
+        if not isinstance(self.stage, FailureStage):
+            raise expression_error("Invalid failure stage.")
+        for name in ("node_id", "operation", "field_pointer"):
+            value = getattr(self, name)
+            if value is not None:
+                require_non_empty_string(value, label=name)
+        _require_non_throwing_ir(self.predicate)
+
+    @property
+    def node_references(self) -> tuple[str, ...]:
+        return get_node_references(self.predicate)
+
+    @property
+    def source_paths(self) -> tuple[tuple[str, ...], ...]:
+        return get_source_paths(self.predicate)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "stage": self.stage.value,
+            "node_id": self.node_id,
+            "operation": self.operation,
+            "field_pointer": self.field_pointer,
+            "predicate": expression_to_dict(self.predicate),
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class SafeExpressionResult:
+    """Value and failure predicates, lowered independently by the renderer.
+
+    The container does not prove that native Spark operations are safe.
+    The logical type describes the value; rejection predicates are separate.
+    """
+
+    value: Expression
+    failures: tuple[FailurePredicate, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_non_throwing_ir(self.value)
+        if not isinstance(self.failures, (tuple, list)):
+            raise expression_error("Failures must be a sequence of FailurePredicate instances.")
+        failures = tuple(self.failures)
+        if any(not isinstance(item, FailurePredicate) for item in failures):
+            raise expression_error("Failures must contain FailurePredicate instances.")
+        object.__setattr__(self, "failures", failures)
+
+    @property
+    def data_type(self) -> LogicalType:
+        return self.value.data_type
+
+    @property
+    def failure_count(self) -> int:
+        return len(self.failures)
+
+    @property
+    def has_failures(self) -> bool:
+        return bool(self.failures)
+
+    @property
+    def node_references(self) -> tuple[str, ...]:
+        references = list(get_node_references(self.value))
+        for item in self.failures:
+            references.extend(item.node_references)
+        return tuple(dict.fromkeys(references))
+
+    @property
+    def source_paths(self) -> tuple[tuple[str, ...], ...]:
+        paths = list(get_source_paths(self.value))
+        for item in self.failures:
+            paths.extend(item.source_paths)
+        return tuple(dict.fromkeys(paths))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "value": expression_to_dict(self.value),
+            "failure_count": self.failure_count,
+            "failures": [item.to_dict() for item in self.failures],
+        }
+
+
+def failure_predicate(
+    predicate: Expression,
+    *,
+    code: str,
+    message: str,
+    stage: FailureStage = FailureStage.TRANSFORMATION,
+    node_id: str | None = None,
+    operation: str | None = None,
+    field_pointer: str | None = None,
+) -> FailurePredicate:
+    return FailurePredicate(
+        predicate=predicate,
+        code=code,
+        message=message,
+        stage=stage,
+        node_id=node_id,
+        operation=operation,
+        field_pointer=field_pointer,
+    )
+
+
+def safe_result(
+    value: Expression,
+    *,
+    failures: tuple[FailurePredicate, ...] = (),
+) -> SafeExpressionResult:
+    return SafeExpressionResult(value=value, failures=failures)
