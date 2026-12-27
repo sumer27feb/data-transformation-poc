@@ -1,3 +1,4 @@
+
 from typing import Any
 import boto3
 import json
@@ -21,6 +22,10 @@ class S3Service:
 
         self.client = self.session.client("s3")
         self.bucket = S3_BUCKET_NAME
+
+    # --------------------------------------------------
+    # List raw source files
+    # --------------------------------------------------
 
     def list_source_files(self):
 
@@ -52,6 +57,10 @@ class S3Service:
                 })
 
         return files
+
+    # --------------------------------------------------
+    # Preview raw source records
+    # --------------------------------------------------
 
     def preview_source(
         self,
@@ -90,6 +99,10 @@ class S3Service:
 
         return records
 
+    # --------------------------------------------------
+    # Write immutable JSON object
+    # --------------------------------------------------
+
     def write_json(
         self,
         key: str,
@@ -110,6 +123,10 @@ class S3Service:
             ContentType="application/json",
             IfNoneMatch="*"
         )
+
+    # --------------------------------------------------
+    # Read JSON object
+    # --------------------------------------------------
 
     def read_json(
         self,
@@ -134,6 +151,70 @@ class S3Service:
             )
 
         return data
+
+    # --------------------------------------------------
+    # Write immutable UTF-8 text object
+    # --------------------------------------------------
+
+    def write_text(
+        self,
+        key: str,
+        content: str,
+        *,
+        content_type: str = "text/plain; charset=utf-8"
+    ) -> None:
+
+        if not key or key.endswith("/"):
+
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        if not isinstance(content, str):
+
+            raise TypeError(
+                "Expected text content as a string"
+            )
+
+        body = content.encode("utf-8")
+
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ContentType=content_type,
+            IfNoneMatch="*"
+        )
+
+    # --------------------------------------------------
+    # Read UTF-8 text object
+    # --------------------------------------------------
+
+    def read_text(
+        self,
+        key: str
+    ) -> str:
+
+        if not key or key.endswith("/"):
+
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        response = self.client.get_object(
+            Bucket=self.bucket,
+            Key=key
+        )
+
+        with closing(response["Body"]) as body:
+
+            content = body.read()
+
+        return content.decode("utf-8")
+
+    # --------------------------------------------------
+    # List object keys under a prefix
+    # --------------------------------------------------
 
     def list_object_keys(
         self,
