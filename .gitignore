@@ -44,3 +44,6 @@ output/
 # Operating system
 .DS_Store
 Thumbs.db
+
+# Temporary execution workspaces
+/backend/execution_workspace/

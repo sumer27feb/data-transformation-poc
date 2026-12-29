@@ -242,3 +242,121 @@ class S3Service:
                 keys.append(key)
 
         return keys
+
+    
+    # --------------------------------------------------
+    # Create JSON object and return its ETag
+    # --------------------------------------------------
+
+    def create_json(
+        self,
+        key: str,
+        data: dict[str, Any]
+    ) -> str:
+
+        if not key or key.endswith("/"):
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        if not isinstance(data, dict):
+            raise TypeError(
+                "Expected a JSON object"
+            )
+
+        body = json.dumps(
+            data,
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False
+        ).encode("utf-8")
+
+        response = self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ContentType="application/json",
+            IfNoneMatch="*"
+        )
+
+        return response["ETag"]
+
+    # --------------------------------------------------
+    # Read JSON object with its ETag
+    # --------------------------------------------------
+
+    def read_json_with_etag(
+        self,
+        key: str
+    ) -> tuple[dict[str, Any], str]:
+
+        if not key or key.endswith("/"):
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        response = self.client.get_object(
+            Bucket=self.bucket,
+            Key=key
+        )
+
+        with closing(response["Body"]) as body:
+
+            data = json.loads(
+                body.read()
+            )
+
+        if not isinstance(data, dict):
+            raise ValueError(
+                "Expected a JSON object"
+            )
+
+        return data, response["ETag"]
+
+    # --------------------------------------------------
+    # Conditionally update an existing JSON object
+    # --------------------------------------------------
+
+    def update_json(
+        self,
+        key: str,
+        data: dict[str, Any],
+        *,
+        expected_etag: str
+    ) -> str:
+
+        if not key or key.endswith("/"):
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        if not isinstance(data, dict):
+            raise TypeError(
+                "Expected a JSON object"
+            )
+
+        if (
+            not isinstance(expected_etag, str)
+            or not expected_etag.strip()
+            or expected_etag.strip() == "*"
+        ):
+            raise ValueError(
+                "Expected a specific S3 object ETag"
+            )
+
+        body = json.dumps(
+            data,
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False
+        ).encode("utf-8")
+
+        response = self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ContentType="application/json",
+            IfMatch=expected_etag
+        )
+
+        return response["ETag"]
