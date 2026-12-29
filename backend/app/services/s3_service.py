@@ -7,6 +7,7 @@ from uuid import uuid4
 import boto3
 import json
 import hashlib
+import base64
 
 from app.core.config import (
     AWS_PROFILE,
@@ -593,3 +594,413 @@ class S3Service:
                 temporary_path.unlink(
                     missing_ok=True
                 )
+
+    # ==================================================
+    # R5.4 — File upload and integrity verification
+    # ==================================================
+
+    # --------------------------------------------------
+    # Stream local file to an immutable S3 object
+    # --------------------------------------------------
+
+    def upload_file(
+        self,
+        key: str,
+        source: Path | str,
+        *,
+        content_type: str = "application/octet-stream",
+        expected_size_bytes: int | None = None,
+        expected_checksum: str | None = None,
+        chunk_size: int = 1024 * 1024
+    ) -> dict[str, Any]:
+
+        # Validate destination object key.
+
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or key.endswith("/")
+        ):
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        # Validate content type.
+
+        if (
+            not isinstance(content_type, str)
+            or not content_type.strip()
+        ):
+            raise ValueError(
+                "Expected a valid content type"
+            )
+
+        # Validate expected file size.
+
+        if expected_size_bytes is not None:
+
+            if (
+                type(expected_size_bytes) is not int
+                or expected_size_bytes < 0
+            ):
+                raise ValueError(
+                    "Expected size must be "
+                    "a non-negative integer"
+                )
+
+        # Validate expected checksum.
+
+        if expected_checksum is not None:
+
+            if (
+                not isinstance(expected_checksum, str)
+                or len(expected_checksum) != 64
+                or any(
+                    char not in "0123456789abcdef"
+                    for char in expected_checksum
+                )
+            ):
+                raise ValueError(
+                    "Expected a lowercase SHA-256 checksum"
+                )
+
+        # Validate streaming chunk size.
+
+        if (
+            type(chunk_size) is not int
+            or chunk_size <= 0
+        ):
+            raise ValueError(
+                "Chunk size must be a positive integer"
+            )
+
+        source = Path(source)
+
+        if not source.is_file():
+            raise FileNotFoundError(
+                f"Source file does not exist: {source}"
+            )
+
+        if source.is_symlink():
+            raise ValueError(
+                "Source file cannot be a symbolic link"
+            )
+
+        initial_size = source.stat().st_size
+
+        # Single-request S3 PUT limit.
+        # Multipart uploads are not used in this POC.
+
+        max_single_upload_size = (
+            5 * 1024 ** 3
+        )
+
+        if initial_size > max_single_upload_size:
+            raise ValueError(
+                "File exceeds the supported "
+                "single-request upload limit"
+            )
+
+        if (
+            expected_size_bytes is not None
+            and initial_size != expected_size_bytes
+        ):
+            raise ValueError(
+                "Local file size does not match "
+                "the expected size"
+            )
+
+        checksum = hashlib.sha256()
+
+        actual_size = 0
+
+        with source.open("rb") as file:
+
+            # Calculate the checksum without loading
+            # the entire file into memory.
+
+            while True:
+
+                chunk = file.read(
+                    chunk_size
+                )
+
+                if not chunk:
+                    break
+
+                actual_size += len(chunk)
+
+                if actual_size > max_single_upload_size:
+                    raise ValueError(
+                        "File exceeds the supported "
+                        "single-request upload limit"
+                    )
+
+                checksum.update(chunk)
+
+            if actual_size != initial_size:
+                raise ValueError(
+                    "Local file size changed "
+                    "during checksum calculation"
+                )
+
+            if (
+                expected_size_bytes is not None
+                and actual_size != expected_size_bytes
+            ):
+                raise ValueError(
+                    "Local file size does not match "
+                    "the expected size"
+                )
+
+            actual_checksum = checksum.hexdigest()
+
+            if (
+                expected_checksum is not None
+                and actual_checksum != expected_checksum
+            ):
+                raise ValueError(
+                    "Local file SHA-256 checksum "
+                    "does not match the expected checksum"
+                )
+
+            # S3 expects checksum values in Base64
+            # representation, not hexadecimal.
+
+            checksum_base64 = (
+                base64.b64encode(
+                    checksum.digest()
+                ).decode("ascii")
+            )
+
+            # Reset the file pointer before upload.
+
+            file.seek(0)
+
+            # Upload directly from the open file.
+            #
+            # IfNoneMatch prevents overwriting an
+            # existing execution result.
+            #
+            # S3 validates the supplied SHA-256 checksum
+            # against the actual uploaded bytes.
+
+            response = self.client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=file,
+                ContentLength=actual_size,
+                ContentType=content_type,
+                ChecksumAlgorithm="SHA256",
+                ChecksumSHA256=checksum_base64,
+                Metadata={
+                    "sha256": actual_checksum
+                },
+                IfNoneMatch="*"
+            )
+
+        returned_checksum = response.get(
+            "ChecksumSHA256"
+        )
+
+        if (
+            returned_checksum is not None
+            and returned_checksum != checksum_base64
+        ):
+            raise ValueError(
+                "S3 upload response checksum "
+                "does not match the local checksum"
+            )
+
+        # Independently verify the stored S3 object
+        # before reporting successful persistence.
+
+        return self.verify_uploaded_file(
+            key=key,
+            expected_size_bytes=actual_size,
+            expected_checksum=actual_checksum,
+            expected_content_type=content_type,
+            expected_etag=response["ETag"],
+            version_id=response.get("VersionId")
+        )
+
+    # --------------------------------------------------
+    # Verify uploaded S3 file integrity
+    # --------------------------------------------------
+
+    def verify_uploaded_file(
+        self,
+        key: str,
+        *,
+        expected_size_bytes: int,
+        expected_checksum: str,
+        expected_content_type: str | None = None,
+        expected_etag: str | None = None,
+        version_id: str | None = None
+    ) -> dict[str, Any]:
+
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or key.endswith("/")
+        ):
+            raise ValueError(
+                "Expected a valid S3 object key"
+            )
+
+        if (
+            type(expected_size_bytes) is not int
+            or expected_size_bytes < 0
+        ):
+            raise ValueError(
+                "Expected size must be "
+                "a non-negative integer"
+            )
+
+        if (
+            not isinstance(expected_checksum, str)
+            or len(expected_checksum) != 64
+            or any(
+                char not in "0123456789abcdef"
+                for char in expected_checksum
+            )
+        ):
+            raise ValueError(
+                "Expected a lowercase SHA-256 checksum"
+            )
+
+        expected_checksum_base64 = (
+            base64.b64encode(
+                bytes.fromhex(
+                    expected_checksum
+                )
+            ).decode("ascii")
+        )
+
+        request = {
+            "Bucket": self.bucket,
+            "Key": key,
+            "ChecksumMode": "ENABLED"
+        }
+
+        if version_id is not None:
+
+            request["VersionId"] = (
+                version_id
+            )
+
+        if expected_etag is not None:
+
+            if (
+                not isinstance(expected_etag, str)
+                or not expected_etag.strip()
+                or expected_etag.strip() == "*"
+            ):
+                raise ValueError(
+                    "Expected a specific S3 object ETag"
+                )
+
+            request["IfMatch"] = (
+                expected_etag
+            )
+
+        response = self.client.head_object(
+            **request
+        )
+
+        # Verify object size.
+
+        if (
+            response["ContentLength"]
+            != expected_size_bytes
+        ):
+            raise ValueError(
+                "Stored S3 object size does not "
+                "match the expected size"
+            )
+
+        # Verify S3-managed SHA-256 checksum.
+
+        stored_checksum = response.get(
+            "ChecksumSHA256"
+        )
+
+        if stored_checksum is None:
+            raise ValueError(
+                "Stored S3 object does not expose "
+                "a SHA-256 checksum"
+            )
+
+        if (
+            stored_checksum
+            != expected_checksum_base64
+        ):
+            raise ValueError(
+                "Stored S3 object SHA-256 checksum "
+                "does not match the expected checksum"
+            )
+
+        # Verify application-level checksum metadata.
+
+        metadata = response.get(
+            "Metadata",
+            {}
+        )
+
+        if (
+            metadata.get("sha256")
+            != expected_checksum
+        ):
+            raise ValueError(
+                "Stored S3 object checksum metadata "
+                "does not match the expected checksum"
+            )
+
+        # Verify object content type.
+
+        actual_content_type = response.get(
+            "ContentType"
+        )
+
+        if (
+            expected_content_type is not None
+            and actual_content_type
+            != expected_content_type
+        ):
+            raise ValueError(
+                "Stored S3 object content type "
+                "does not match the expected content type"
+            )
+
+        # Verify object identity.
+
+        if (
+            expected_etag is not None
+            and response["ETag"]
+            != expected_etag
+        ):
+            raise ValueError(
+                "Stored S3 object ETag does not "
+                "match the expected ETag"
+            )
+
+        if (
+            version_id is not None
+            and response.get("VersionId")
+            != version_id
+        ):
+            raise ValueError(
+                "Stored S3 object version does not "
+                "match the expected version"
+            )
+
+        return {
+            "bucket": self.bucket,
+            "key": key,
+            "size_bytes": response["ContentLength"],
+            "checksum": expected_checksum,
+            "etag": response["ETag"],
+            "version_id": response.get("VersionId"),
+            "last_modified": response["LastModified"],
+            "content_type": actual_content_type
+        }
