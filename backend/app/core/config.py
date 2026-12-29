@@ -1,6 +1,8 @@
 
 import os
-from pathlib import Path
+import re
+
+from pathlib import Path, PurePosixPath
 from dotenv import load_dotenv
 
 
@@ -101,6 +103,47 @@ def _get_non_empty_string(name: str, default: str) -> str:
     return value
 
 
+def _get_container_name(name: str, default: str) -> str:
+    value = _get_non_empty_string(name, default)
+
+    if not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9_.-]*",
+        value,
+    ):
+        raise ValueError(
+            f"{name} must be a valid Docker container name. "
+            f"Received: {value!r}"
+        )
+
+    return value
+
+
+def _get_container_path(
+    name: str,
+    default: str,
+) -> PurePosixPath:
+
+    value = _get_non_empty_string(name, default)
+
+    path = PurePosixPath(value)
+
+    if (
+        not path.is_absolute()
+        or path.anchor != "/"
+        or path == PurePosixPath("/")
+        or ".." in path.parts
+        or "\\" in value
+        or any(ord(character) < 32 for character in value)
+    ):
+        raise ValueError(
+            f"{name} must be an absolute Linux directory "
+            f"path other than the filesystem root. "
+            f"Received: {value!r}"
+        )
+
+    return path
+
+
 # ============================================================
 # Local execution workspace
 # ============================================================
@@ -119,12 +162,22 @@ EXECUTION_WORKSPACE_DIR = _workspace_path.resolve()
 
 
 # ============================================================
-# Apache Spark Docker runtime
+# Externally managed Apache Spark Docker runtime
 # ============================================================
 
 SPARK_DOCKER_IMAGE = _get_non_empty_string(
     "SPARK_DOCKER_IMAGE",
     "apache/spark:3.5.0-python3"
+)
+
+SPARK_CONTAINER_NAME = _get_container_name(
+    "SPARK_CONTAINER_NAME",
+    "spark-runtime"
+)
+
+SPARK_CONTAINER_WORKSPACE_DIR = _get_container_path(
+    "SPARK_CONTAINER_WORKSPACE_DIR",
+    "/workspaces"
 )
 
 SPARK_MASTER = _get_non_empty_string(
