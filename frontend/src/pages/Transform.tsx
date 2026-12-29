@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, ArrowRight, CheckCircle2, Clipboard, Code2, Database, Download, FileCode, GitBranch, History, LoaderCircle, RefreshCw, Search, ShieldCheck, Workflow } from 'lucide-react'
+import { AlertCircle, ArrowRight, CheckCircle2, Clipboard, Code2, Database, Download, FileCode, GitBranch, History, LoaderCircle, RefreshCw, Play, Search, ShieldCheck, Workflow } from 'lucide-react'
 import { listMappingConfigs, listMappingVersions } from '../services/mappingApi'
 import { downloadArtifact, generateArtifact, getArtifact, getArtifactCode, listArtifacts, listArtifactVersions, TransformationApiError } from '../services/artifactApi'
+import type { ArtifactReference } from '../types/execution'
 import type { TransformationArtifact } from '../types/artifact'
 import type { MappingSummary } from '../types/mapping'
 import '../styles/transform.css'
@@ -117,7 +118,7 @@ function PythonCode({ code }: { code: string }) {
 
 interface Selection { id: string; version: number }
 
-export default function Transform({ active }: { active: boolean }) {
+export default function Transform({ active, onRun }: { active: boolean; onRun: (artifact: ArtifactReference) => void }) {
   const [mapId, setMapId] = useState('')
   const [mapVersion, setMapVersion] = useState<number | null>(null)
   const [mapRefresh, setMapRefresh] = useState(0)
@@ -255,6 +256,7 @@ export default function Transform({ active }: { active: boolean }) {
                   {!versions.value?.some(v => v.version === selection.version) && <option value={selection.version}>v{selection.version}</option>}
                   {versions.value?.map(v => <option key={v.version} value={v.version}>v{v.version}{v.version === versions.value?.[0]?.version ? ' (latest)' : ''}</option>)}
                 </select></label>
+                <button className="button primary tr-small" disabled={!exact.value} onClick={() => exact.value && onRun({artifact_id:exact.value.artifact_id, version:exact.value.version})}><Play size={15}/> Run artifact</button>
                 <button className="button outline tr-small" disabled={!exact.value || downloading} onClick={download}>{downloading ? <LoaderCircle size={16} className="tr-spin"/> : <Download size={16}/>} Download .py</button>
               </div>
             </div>
@@ -281,3 +283,4 @@ export default function Transform({ active }: { active: boolean }) {
     </div>
   </section>
 }
+

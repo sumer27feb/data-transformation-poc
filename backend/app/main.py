@@ -1,13 +1,10 @@
 from contextlib import asynccontextmanager
-
 import logging
 
 from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 
-from app.execution.execution_manager import (
-    ExecutionManager,
-)
+from app.execution.execution_manager import ExecutionManager
 
 from app.routers import (
     health,
@@ -17,6 +14,7 @@ from app.routers import (
     mapping_configs,
     transformations,
     artifacts,
+    executions,
 )
 
 
@@ -24,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 # ============================================================
-# Application lifespan
+# Application lifecycle
 # ============================================================
 
 @asynccontextmanager
@@ -68,8 +66,7 @@ async def lifespan(app: FastAPI):
     finally:
 
         logger.info(
-            "Application shutdown. "
-            "Active execution: %s",
+            "Application shutdown. Active execution: %s",
             execution_manager.get_active_execution_id(),
         )
 
@@ -86,17 +83,24 @@ app = FastAPI(
 
 
 # ============================================================
-# API routers
+# Router registration
 # ============================================================
 
 app.include_router(health.router)
+
 app.include_router(sources.router)
+
 app.include_router(source_configs.router)
+
 app.include_router(target_configs.router)
+
 app.include_router(mapping_configs.router)
+
 app.include_router(transformations.router)
+
 app.include_router(artifacts.router)
 
+app.include_router(executions.router)
 
 # ============================================================
 # Development commands

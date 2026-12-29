@@ -1,0 +1,15 @@
+.spark-monitor {max-width:1800px;margin:auto}
+.spark-monitor-title {margin-bottom:16px}
+.spark-monitor-panel {overflow:hidden;min-width:0}
+.spark-monitor-toolbar {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 14px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.spark-monitor-tabs {display:flex;gap:20px;min-width:0;flex-wrap:wrap}
+.spark-monitor-tabs button {display:flex;align-items:center;gap:7px;min-height:48px;border:0;border-bottom:2px solid transparent;padding:0 3px;background:transparent;color:var(--muted);font-size:13px;font-weight:600}
+.spark-monitor-tabs button.active {color:var(--teal-dark);border-bottom-color:var(--teal)}
+.spark-monitor-actions {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.spark-monitor-actions a {text-decoration:none}
+.spark-monitor-actions a:hover,.spark-monitor-actions button:hover {background:var(--sage)}
+.spark-monitor-hint {display:flex;gap:9px;align-items:flex-start;padding:10px 14px;font-size:12px;color:var(--muted);background:#eeeee7;border-bottom:1px solid var(--border);line-height:1.5}
+.spark-monitor-hint svg {flex-shrink:0;color:var(--teal-dark);margin-top:2px}
+.spark-monitor-hint p+p {margin-top:3px}
+.spark-monitor-frame {display:block;width:100%;height:calc(100dvh - 218px);min-height:480px;background:white;border:0}
+@media(max-width:760px){.spark-monitor-toolbar {padding:0 10px 9px;gap:4px}.spark-monitor-tabs{gap:12px}.spark-monitor-tabs button{min-height:43px;font-size:12px}.spark-monitor-hint{padding:9px 10px}.spark-monitor-frame{height:75vh;min-height:380px}}

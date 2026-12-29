@@ -15,7 +15,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const body = await response.json().catch(() => null)
     const detail = body?.detail
     const validation = Array.isArray(detail) ? detail.map((issue: { loc?: unknown[]; msg?: string }) => `${issue.loc?.slice(1).join('.') || 'Request'}: ${issue.msg || 'Invalid value'}`).join('; ') : ''
-    throw new ApiError(typeof detail === 'string' ? detail : validation || `Request failed (${response.status}). Check that the backend is running.`, response.status)
+    throw new ApiError(typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : validation || `Request failed (${response.status}). Check that the backend is running.`, response.status)
   }
   return response.json() as Promise<T>
 }
@@ -74,3 +74,4 @@ export async function createSourceConfigVersion(id: string, payload: SourceConfi
   if (config.source_id!==id || ![payload.base_version,payload.base_version+1].includes(config.version)) throw new Error('Unexpected revision returned. The write may already have succeeded.')
   return config
 }
+

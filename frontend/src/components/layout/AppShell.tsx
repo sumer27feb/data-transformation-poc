@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
-import { Layers, FileCode, Database, Target, Workflow, Play, ListChecks, ChartNoAxesColumn, Settings, Menu, X, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { Layers, FileCode, Database, Target, Workflow, Play, Activity, Menu, X, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useState } from 'react'
 
-export type WorkspacePage = 'source' | 'target' | 'mapping' | 'transform' | 'run'
+export type WorkspacePage = 'source' | 'target' | 'mapping' | 'transform' | 'run' | 'monitoring'
 
 const entries = [
   { label: 'Source Configuration', Icon: Database, page: 'source' as const },
@@ -10,9 +10,7 @@ const entries = [
   { label: 'Mapping Studio', Icon: Workflow, page: 'mapping' as const },
   { label: 'Transform', Icon: FileCode, page: 'transform' as const },
   { label: 'Run', Icon: Play, page: 'run' as const },
-  { label: 'Jobs', Icon: ListChecks },
-  { label: 'Monitoring', Icon: ChartNoAxesColumn },
-  { label: 'Settings', Icon: Settings },
+  { label: 'Monitoring', Icon: Activity, page: 'monitoring' as const },
 ]
 export default function AppShell({ children, page, onNavigate }: { children: ReactNode; page:WorkspacePage; onNavigate:(page:WorkspacePage)=>void }) {
   const [open, setOpen] = useState(false)
@@ -21,7 +19,7 @@ export default function AppShell({ children, page, onNavigate }: { children: Rea
     <aside className={`sidebar ${open ? 'sidebar-open' : ''}`}>
       <div className="brand"><Layers size={28} strokeWidth={1.8}/><span>SchemaCanvas</span><button className="mobile-close icon-button" onClick={() => setOpen(false)} aria-label="Close navigation"><X size={18}/></button></div>
       <nav aria-label="Main navigation">
-        {entries.map(({label,Icon,page:destination})=>destination ? <button className={`nav-item ${page===destination?'active':''}`} key={label} aria-current={page===destination?'page':undefined} onClick={()=>{onNavigate(destination);setOpen(false)}}><Icon size={20}/><span>{label}</span></button> : <button className="nav-item" key={label} disabled title="Planned workspace"><Icon size={20}/><span>{label}</span></button>)}
+        {entries.map(({label,Icon,page:destination})=><button className={`nav-item ${page===destination?'active':''}`} key={label} aria-current={page===destination?'page':undefined} onClick={()=>{onNavigate(destination);setOpen(false)}}><Icon size={20}/><span>{label}</span></button>)}
       </nav>
       <div className="sidebar-footer"><span className="footer-dot"/> <span>Workspace · POC</span></div>
     </aside>
@@ -32,3 +30,4 @@ export default function AppShell({ children, page, onNavigate }: { children: Rea
     </div>
   </div>
 }
+

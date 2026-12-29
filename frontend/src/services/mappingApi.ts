@@ -9,7 +9,7 @@ async function request<T>(path:string, options?:RequestInit):Promise<T>{
   if(!response.ok){
     const detail=body?.detail
     const validation=Array.isArray(detail)?detail.map((issue:{loc?:unknown[],msg?:string})=>`${issue.loc?.slice(1).join('.')||'Request'}: ${issue.msg||'Invalid value'}`).join('; '):''
-    throw new ApiError(typeof detail==='string'?detail:validation||`Request failed (${response.status}). Check backend connectivity.`,response.status)
+    throw new ApiError(typeof detail==='string'?detail:typeof detail?.message==='string'?detail.message:validation||`Request failed (${response.status}). Check backend connectivity.`,response.status)
   }
   if(body===null)throw new Error('Unexpected API response. Refresh saved mappings before retrying a save.')
   return body as T
@@ -48,3 +48,4 @@ export async function createMappingVersion(id:string,data:MappingConfigVersionCr
   if(v.mapping_id!==id||![data.base_version,data.base_version+1].includes(v.version))throw new Error('Unexpected saved revision; refresh saved mappings.')
   return v
 }
+
